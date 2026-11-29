@@ -1,8 +1,8 @@
 """Structure source panel shared by the periodic input generators.
 
 Builds a :class:`cell_model.Cell` from the molecule currently open in MoleditPy
-(wrapped in a vacuum box), from a CIF file, or from an open CIF Viewer panel —
-optionally expanded to a supercell.
+(wrapped in a vacuum box), from a CIF file, from an open CIF Viewer panel, or
+from lattice parameters typed in by hand — optionally expanded to a supercell.
 
 SHARED FILE.  A byte-identical copy lives in every periodic input generator
 plugin (VASP / Quantum ESPRESSO / CP2K). All modules share the repository
@@ -16,7 +16,7 @@ import os
 from html import escape
 
 SHARED_MODULE_NAME = "periodic-structure-panel"
-SHARED_MODULE_VERSION = "1.1.1"
+SHARED_MODULE_VERSION = "1.2.0"
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -43,6 +43,7 @@ from .cell_model import (
     cell_from_viewer_structure,
     formula,
     make_supercell,
+    manual_cell,
     molecule_to_cell,
     parse_cif_file,
     primitive_cell,
@@ -51,7 +52,8 @@ from .cell_model import (
 SOURCE_MOLECULE = "Current molecule (vacuum box)"
 SOURCE_CIF = "CIF file"
 SOURCE_VIEWER = "CIF Viewer panel (currently loaded)"
-SOURCES = (SOURCE_MOLECULE, SOURCE_CIF, SOURCE_VIEWER)
+SOURCE_MANUAL = "Manual cell (typed in)"
+SOURCES = (SOURCE_MOLECULE, SOURCE_CIF, SOURCE_VIEWER, SOURCE_MANUAL)
 
 #: Suffixes accepted by drag and drop.  mmCIF uses .mmcif or .cif alike.
 CIF_SUFFIXES = (".cif", ".mmcif")
@@ -220,6 +222,36 @@ class StructurePanel(QWidget):
         viewer_layout.addWidget(self.reload_button)
         source_form.addRow(self.viewer_widget)
 
+        self.manual_widget = QWidget()
+        manual_layout = QGridLayout(self.manual_widget)
+        manual_layout.setContentsMargins(0, 0, 0, 0)
+        self.manual_length_spins = []
+        for column, axis in enumerate("abc"):
+            spin = QDoubleSpinBox()
+            spin.setRange(0.1, 1000.0)
+            spin.setDecimals(3)
+            spin.setSingleStep(0.1)
+            spin.setValue(10.0)
+            spin.setSuffix(" A")
+            manual_layout.addWidget(QLabel(f"{axis}:"), 0, column * 2)
+            manual_layout.addWidget(spin, 0, column * 2 + 1)
+            self.manual_length_spins.append(spin)
+        self.manual_angle_spins = []
+        for column, angle in enumerate(("alpha", "beta", "gamma")):
+            spin = QDoubleSpinBox()
+            spin.setRange(1.0, 179.0)
+            spin.setDecimals(2)
+            spin.setSingleStep(1.0)
+            spin.setValue(90.0)
+            spin.setSuffix(" deg")
+            manual_layout.addWidget(QLabel(f"{angle}:"), 1, column * 2)
+            manual_layout.addWidget(spin, 1, column * 2 + 1)
+            self.manual_angle_spins.append(spin)
+        manual_note = QLabel("The open molecule is placed in this cell at its current positions.")
+        manual_note.setWordWrap(True)
+        manual_layout.addWidget(manual_note, 2, 0, 1, 6)
+        source_form.addRow(self.manual_widget)
+
         layout.addWidget(source_box)
 
         super_box = QGroupBox("Supercell")
@@ -277,6 +309,8 @@ class StructurePanel(QWidget):
         for spin in self.axis_padding_spins:
             spin.valueChanged.connect(self._emit_changed)
         self.cif_edit.textChanged.connect(self._emit_changed)
+        for spin in self.manual_length_spins + self.manual_angle_spins:
+            spin.valueChanged.connect(self._emit_changed)
         self.expand_check.toggled.connect(self._emit_changed)
         self.primitive_check.toggled.connect(self._emit_changed)
         self.bonds_check.toggled.connect(self._emit_changed)
@@ -296,6 +330,8 @@ class StructurePanel(QWidget):
             "padding_axes": [spin.value() for spin in self.axis_padding_spins],
             "cubic_box": self.cubic_check.isChecked(),
             "cif_path": self.cif_edit.text(),
+            "manual_lengths": [spin.value() for spin in self.manual_length_spins],
+            "manual_angles": [spin.value() for spin in self.manual_angle_spins],
             "expand_symmetry": self.expand_check.isChecked(),
             "primitive_cell": self.primitive_check.isChecked(),
             "auto_preview_3d": self.auto_preview_check.isChecked(),
@@ -313,6 +349,10 @@ class StructurePanel(QWidget):
             spin.setValue(float(value))
         self.cubic_check.setChecked(bool(settings.get("cubic_box", False)))
         self.cif_edit.setText(str(settings.get("cif_path", "") or ""))
+        for spin, value in zip(self.manual_length_spins, settings.get("manual_lengths") or [10.0, 10.0, 10.0]):
+            spin.setValue(float(value))
+        for spin, value in zip(self.manual_angle_spins, settings.get("manual_angles") or [90.0, 90.0, 90.0]):
+            spin.setValue(float(value))
         self.expand_check.setChecked(bool(settings.get("expand_symmetry", True)))
         self.primitive_check.setChecked(bool(settings.get("primitive_cell", False)))
         self.auto_preview_check.setChecked(bool(settings.get("auto_preview_3d", True)))
@@ -348,6 +388,11 @@ class StructurePanel(QWidget):
             if not os.path.isfile(path):
                 raise ValueError(f"CIF file not found:\n{path}")
             cell = parse_cif_file(path, expand=self.expand_check.isChecked())
+        elif source == SOURCE_MANUAL:
+            mol = self.get_molecule() if self.get_molecule is not None else None
+            if mol is None:
+                raise ValueError("No molecule is loaded in MoleditPy.")
+            cell = manual_cell(mol, self.manual_lengths(), self.manual_angles())
         else:
             mol = self.get_molecule() if self.get_molecule is not None else None
             if mol is None:
@@ -393,7 +438,7 @@ class StructurePanel(QWidget):
         Handing it back to the preview keeps the double bonds, aromaticity and
         charges the user drew; a rebuilt molecule would show single bonds only.
         """
-        if cell is None or cell.source != "molecule" or self.get_molecule is None:
+        if cell is None or cell.source not in ("molecule", "manual") or self.get_molecule is None:
             return None
         try:
             molecule = self.get_molecule()
@@ -502,6 +547,12 @@ class StructurePanel(QWidget):
 
     # -- internals --------------------------------------------------------
 
+    def manual_lengths(self):
+        return tuple(spin.value() for spin in self.manual_length_spins)
+
+    def manual_angles(self):
+        return tuple(spin.value() for spin in self.manual_angle_spins)
+
     def padding(self):
         """Scalar padding, or one value per axis when per-axis mode is on."""
         if self.per_axis_check.isChecked():
@@ -520,6 +571,7 @@ class StructurePanel(QWidget):
         self.mol_widget.setVisible(text == SOURCE_MOLECULE)
         self.cif_widget.setVisible(text == SOURCE_CIF)
         self.viewer_widget.setVisible(text == SOURCE_VIEWER)
+        self.manual_widget.setVisible(text == SOURCE_MANUAL)
         # The asymmetric-unit toggle drives both crystal sources.
         self.expand_check.setVisible(text in (SOURCE_CIF, SOURCE_VIEWER))
         self._emit_changed()

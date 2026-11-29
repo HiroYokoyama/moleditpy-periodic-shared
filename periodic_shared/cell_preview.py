@@ -18,7 +18,7 @@ materialize them from each plugin's pinned submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-preview"
-SHARED_MODULE_VERSION = "1.1.1"
+SHARED_MODULE_VERSION = "1.2.0"
 
 import logging
 from typing import List, Optional, Sequence

@@ -297,6 +297,54 @@ def test_molecule_to_cell_requires_molecule():
         cm.molecule_to_cell(None)
 
 
+# -- manual cell -----------------------------------------------------------
+
+
+def test_manual_cell_uses_the_typed_lattice():
+    mol = _FakeMol(["Fe"], [[1.0, 2.0, 3.0]])
+    cell = cm.manual_cell(mol, (5.0, 6.0, 7.0), (80.0, 100.0, 110.0))
+    assert cell.source == "manual"
+    assert cell.lengths == (5.0, 6.0, 7.0)
+    assert cell.angles == (80.0, 100.0, 110.0)
+    assert np.allclose(cell.lattice, cm.cell_vectors((5.0, 6.0, 7.0), (80.0, 100.0, 110.0)))
+    assert len(cell.atoms) == 1
+    assert cell.atoms[0].source_index == 0
+
+
+def test_manual_cell_keeps_positions_inside_the_cell():
+    mol = _FakeMol(["O", "H"], [[1.0, 2.0, 3.0], [1.96, 2.0, 3.0]])
+    cell = cm.manual_cell(mol, (10.0, 10.0, 10.0), (90.0, 90.0, 90.0))
+    assert np.allclose(cell.atoms[0].cart, [1.0, 2.0, 3.0])
+    assert np.allclose(cell.atoms[1].cart, [1.96, 2.0, 3.0])
+    for atom in cell.atoms:
+        assert np.allclose(atom.cart, atom.fract @ cell.lattice)
+
+
+def test_manual_cell_folds_positions_into_the_cell():
+    mol = _FakeMol(["Fe"], [[7.5, -1.0, 0.0]])
+    cell = cm.manual_cell(mol, (5.0, 5.0, 5.0), (90.0, 90.0, 90.0))
+    assert np.allclose(cell.atoms[0].fract, [0.5, 0.8, 0.0])
+    assert np.allclose(cell.atoms[0].cart, [2.5, 4.0, 0.0])
+
+
+def test_manual_cell_drops_ghosts():
+    mol = _FakeMol(["C", "H"], [[0, 0, 0], [1.0, 0, 0]], customs=[None, "Bq"])
+    cell = cm.manual_cell(mol, (8.0, 8.0, 8.0), (90.0, 90.0, 90.0))
+    assert [atom.element for atom in cell.atoms] == ["C"]
+    assert cell.ghosts_dropped == 1
+
+
+def test_manual_cell_rejects_an_impossible_lattice():
+    mol = _FakeMol(["Fe"], [[0, 0, 0]])
+    with pytest.raises(ValueError):
+        cm.manual_cell(mol, (10.0, 10.0, 10.0), (170.0, 170.0, 170.0))
+
+
+def test_manual_cell_requires_molecule():
+    with pytest.raises(ValueError):
+        cm.manual_cell(None, (10.0, 10.0, 10.0), (90.0, 90.0, 90.0))
+
+
 # -- helpers ---------------------------------------------------------------
 
 
