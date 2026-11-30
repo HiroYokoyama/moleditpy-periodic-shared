@@ -419,9 +419,21 @@ def test_a_changed_structure_is_redrawn(preview_panel):
     pytest.importorskip("rdkit")
     panel, context = preview_panel
     panel.refresh_summary(panel.build_cell())
-    panel.repeat_spins[0].setValue(2)
+    panel.primitive_check.setChecked(True)
     panel.refresh_summary(panel.build_cell())
     assert context.shown == 2
+
+
+def test_a_supercell_expansion_is_not_auto_previewed(preview_panel):
+    """A supercell is drawn only on request: auto-drawing it would hand the
+    expanded molecule to the host as its current molecule on every edit."""
+    pytest.importorskip("rdkit")
+    panel, context = preview_panel
+    panel.refresh_summary(panel.build_cell())
+    assert context.shown == 1
+    panel.repeat_spins[0].setValue(2)
+    panel.refresh_summary(panel.build_cell())
+    assert context.shown == 1
 
 
 def test_auto_preview_can_be_switched_off(preview_panel):

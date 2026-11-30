@@ -142,6 +142,7 @@ class StructurePanel(QWidget):
         self.get_cif_viewer = get_cif_viewer
         self.context = context
         self._last_error = ""
+        self._source_molecule_snapshot = None
         self._preview_actors = []
         self._auto_previewed_key = None
         self.setAcceptDrops(True)
@@ -178,6 +179,7 @@ class StructurePanel(QWidget):
             spin.setSingleStep(0.5)
             spin.setValue(6.0)
             spin.setSuffix(" A")
+            spin.setMinimumWidth(88)
             axis_layout.addWidget(QLabel(f"{axis}:"))
             axis_layout.addWidget(spin)
             self.axis_padding_spins.append(spin)
@@ -233,6 +235,8 @@ class StructurePanel(QWidget):
             spin.setSingleStep(0.1)
             spin.setValue(10.0)
             spin.setSuffix(" A")
+            spin.setMinimumWidth(104)
+            manual_layout.setColumnStretch(column * 2 + 1, 1)
             manual_layout.addWidget(QLabel(f"{axis}:"), 0, column * 2)
             manual_layout.addWidget(spin, 0, column * 2 + 1)
             self.manual_length_spins.append(spin)
@@ -244,6 +248,7 @@ class StructurePanel(QWidget):
             spin.setSingleStep(1.0)
             spin.setValue(90.0)
             spin.setSuffix(" deg")
+            spin.setMinimumWidth(104)
             manual_layout.addWidget(QLabel(f"{angle}:"), 1, column * 2)
             manual_layout.addWidget(spin, 1, column * 2 + 1)
             self.manual_angle_spins.append(spin)
@@ -261,6 +266,8 @@ class StructurePanel(QWidget):
             spin = QSpinBox()
             spin.setRange(1, 20)
             spin.setValue(1)
+            spin.setMinimumWidth(72)
+            super_layout.setColumnStretch(column * 2 + 1, 1)
             super_layout.addWidget(QLabel(f"{axis}:"), 0, column * 2)
             super_layout.addWidget(spin, 0, column * 2 + 1)
             self.repeat_spins.append(spin)
@@ -315,7 +322,10 @@ class StructurePanel(QWidget):
         self.primitive_check.toggled.connect(self._emit_changed)
         self.bonds_check.toggled.connect(self._emit_changed)
         for spin in self.repeat_spins:
-            spin.valueChanged.connect(self._emit_changed)
+            # Not valueChanged: stepping a repeat spin through intermediate
+            # values would rebuild (and re-preview) the cell at every step.
+            # One emit, when the edit is committed, is enough.
+            spin.editingFinished.connect(self._emit_changed)
 
         self._on_source_changed(self.source_combo.currentText())
         self._on_padding_mode_changed(False)
@@ -389,12 +399,12 @@ class StructurePanel(QWidget):
                 raise ValueError(f"CIF file not found:\n{path}")
             cell = parse_cif_file(path, expand=self.expand_check.isChecked())
         elif source == SOURCE_MANUAL:
-            mol = self.get_molecule() if self.get_molecule is not None else None
+            mol = self._source_molecule()
             if mol is None:
                 raise ValueError("No molecule is loaded in MoleditPy.")
             cell = manual_cell(mol, self.manual_lengths(), self.manual_angles())
         else:
-            mol = self.get_molecule() if self.get_molecule is not None else None
+            mol = self._source_molecule()
             if mol is None:
                 raise ValueError("No molecule is loaded in MoleditPy.")
             cell = molecule_to_cell(
@@ -441,7 +451,7 @@ class StructurePanel(QWidget):
         if cell is None or cell.source not in ("molecule", "manual") or self.get_molecule is None:
             return None
         try:
-            molecule = self.get_molecule()
+            molecule = self._source_molecule()
         except Exception as exc:  # pragma: no cover - host API guard
             logging.debug("Could not read the molecule for the preview: %s", exc)
             return None
@@ -520,6 +530,11 @@ class StructurePanel(QWidget):
         """
         if cell is None or not self.auto_preview_check.isChecked():
             return
+        if any(spin.value() > 1 for spin in self.repeat_spins):
+            # A supercell expansion is drawn only on request ("Show in 3D
+            # view"). Auto-drawing it would hand the expanded molecule to
+            # the host as its current molecule on every repeat edit.
+            return
         # A molecule wrapped in a vacuum box is shown too: its boundary is
         # exactly what the padding settings are there to control.
         key = (cell.name, cell.source,
@@ -546,6 +561,41 @@ class StructurePanel(QWidget):
         )
 
     # -- internals --------------------------------------------------------
+
+    def _is_preview_molecule(self, mol) -> bool:
+        if mol is None:
+            return False
+        try:
+            return bool(mol.HasProp(cell_preview.PREVIEW_MOLECULE_PROP))
+        except Exception:
+            return False
+
+    def _source_molecule(self):
+        """The molecule to build a cell from, for the molecule/manual sources.
+
+        The 3D preview hands the host a molecule built from the cell by
+        assigning ``context.current_molecule`` -- for a supercell that is the
+        *expanded* structure. Building the next cell from it would multiply
+        an already-expanded cell again on every edit (3 atoms at 2x2x2 grew
+        24 -> 192 -> 1536 -> ... that way). Preview molecules are marked by
+        :func:`cell_preview.build_molecule`; when the live molecule is one,
+        fall back to the last real molecule seen, and remember every real
+        molecule the host hands over so a genuinely new one takes over.
+        """
+        if self.get_molecule is None:
+            return self._source_molecule_snapshot
+        try:
+            mol = self.get_molecule()
+        except Exception:
+            return self._source_molecule_snapshot
+        if mol is None:
+            return self._source_molecule_snapshot
+        if self._is_preview_molecule(mol):
+            if self._source_molecule_snapshot is not None:
+                return self._source_molecule_snapshot
+            return mol
+        self._source_molecule_snapshot = mol
+        return mol
 
     def manual_lengths(self):
         return tuple(spin.value() for spin in self.manual_length_spins)

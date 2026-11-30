@@ -30,6 +30,20 @@ from .elements import bond_cutoff
 #: Actor names are namespaced so clearing never touches another plugin's overlay.
 ACTOR_PREFIX = "periodic_cell_preview"
 
+#: RDKit property set on every molecule built here. ``show_cell`` hands the
+#: molecule to the host as its current molecule, so a consumer building a
+#: cell from "the current molecule" must be able to tell a preview copy --
+#: possibly a supercell expansion -- from the user's real molecule.
+PREVIEW_MOLECULE_PROP = "_moleditpy_periodic_preview"
+
+
+def _mark_preview_molecule(molecule):
+    try:
+        molecule.SetProp(PREVIEW_MOLECULE_PROP, "1")
+    except Exception as exc:  # pragma: no cover - host molecule guard
+        logging.debug("Could not mark the preview molecule: %s", exc)
+    return molecule
+
 AXIS_COLORS = ("#ff4444", "#44dd44", "#4488ff")
 EDGE_COLOR = "#cccccc"
 
@@ -154,7 +168,7 @@ def build_molecule(cell, bonds: Optional[Sequence] = None, template=None):
                         conformer.SetAtomPosition(index, Point3D(x, y, z))
                 moved.UpdatePropertyCache(strict=False)
                 Chem.FastFindRings(moved)
-                return moved
+                return _mark_preview_molecule(moved)
         except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             # TypeError covers Boost.Python.ArgumentError: a host may hand over
             # something molecule-shaped that RDKit will not copy.
@@ -190,7 +204,7 @@ def build_molecule(cell, bonds: Optional[Sequence] = None, template=None):
         x, y, z = (float(value) for value in atom.cart)
         conformer.SetAtomPosition(index, Point3D(x, y, z))
     molecule.AddConformer(conformer, assignId=True)
-    return molecule
+    return _mark_preview_molecule(molecule)
 
 
 def _plotter(context, main_window=None):
