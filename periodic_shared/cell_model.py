@@ -6,10 +6,11 @@ differences: symmetry operations are parsed from the CIF's own
 ``_symmetry_equiv_pos_as_xyz`` loop so pymatgen stays optional, and the
 crystallographic metadata the viewer carries for display is dropped.
 
-SHARED FILE.  A byte-identical copy lives in every periodic plugin (VASP /
-Quantum ESPRESSO / CP2K input generators and the Slab Builder). All modules
-share the repository version. Update them in the canonical repository, then
-materialize them from each plugin's pinned submodule.
+SHARED FILE.  A byte-identical copy lives in every plugin repository that
+vendors this module — nine repositories vendor the shared modules, in
+different subsets. All modules share the repository version. Update them in
+the canonical repository, then materialize them from each plugin's pinned
+submodule.
 """
 
 from __future__ import annotations

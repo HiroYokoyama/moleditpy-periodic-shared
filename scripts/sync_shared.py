@@ -2,10 +2,12 @@
 """Copy the shared modules into a plugin, and record what was copied.
 
 Plugins are installed as self-contained folders and cannot import from one
-another, so each carries a byte-identical copy of the files in
-``periodic_shared/``.  This script is the only sanctioned way to update one: it
-writes the file and the plugin's ``.shared-versions.json`` together, so a copy
-that has been edited by hand fails the plugin's own hash check.
+another, so each carries byte-identical copies of the files in
+``periodic_shared/``.  A plugin normally updates itself from its pinned
+``_periodic_shared`` submodule with its own materialize script; this script
+is the drift check this repository's CI runs against the original four
+plugins, and can also copy the modules into a plugin directly, recording
+what it copied in the plugin's ``.shared-versions.json``.
 
     python scripts/sync_shared.py ../moleditpy_vasp_input_generator
     python scripts/sync_shared.py ../moleditpy_slab_builder --check
@@ -25,7 +27,10 @@ SOURCE_DIR = os.path.join(HERE, "periodic_shared")
 MANIFEST_NAME = ".shared-versions.json"
 
 #: Not every plugin takes every module — the Slab Builder has its own dialog and
-#: so has no use for the structure panel.
+#: so has no use for the structure panel. The split below mirrors the original
+#: four plugins this check runs against; each plugin's own
+#: ``materialize-config.json`` is the authoritative file list (the LAMMPS
+#: generator, for one, takes only cell_model.py and elements.py).
 ALWAYS = ("cell_model.py", "elements.py", "cell_preview.py")
 OPTIONAL = ("structure_panel.py",)
 

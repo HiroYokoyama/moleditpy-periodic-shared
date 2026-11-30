@@ -5,8 +5,18 @@ Builds a :class:`cell_model.Cell` from the molecule currently open in MoleditPy
 vacuum box), from a CIF file, from an open CIF Viewer panel, or from lattice
 parameters typed in by hand — optionally expanded to a supercell.
 
-SHARED FILE.  A byte-identical copy lives in every periodic input generator
-plugin (VASP / Quantum ESPRESSO / CP2K). All modules share the repository
+A recorded cell supplies the molecule source as it stands: the atoms are
+placed at (cartesian − origin) folded into the recorded lattice, so the
+molecule is never stretched, and the summary says the cell came from the
+molecule. A record that is not periodic in every direction is deliberately
+not consumed — the generators treat a cell as fully periodic, so honouring a
+slab record would silently change the physics — and the molecule falls back
+to the vacuum box.
+
+SHARED FILE.  A byte-identical copy lives in the Gaussian Input Generator Pro
+and the VASP / Quantum ESPRESSO / CP2K input generators, which build their
+dialogs on it; the GROMACS and OpenMM generators vendor a copy too but call
+only :func:`find_cif_viewer_widget`. All modules share the repository
 version. Update the canonical repository, then materialize each pinned copy.
 """
 

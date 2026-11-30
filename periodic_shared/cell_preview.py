@@ -9,10 +9,11 @@ RDKit and PyVista are imported only inside the functions.  Both are supplied by
 the host, so importing this module needs nothing beyond numpy and the plugin
 keeps ``PLUGIN_DEPENDENCIES = ["numpy"]``.
 
-SHARED FILE.  A byte-identical copy lives in every periodic plugin (VASP /
-Quantum ESPRESSO / CP2K input generators and the Slab Builder). All modules
-share the repository version. Update them in the canonical repository, then
-materialize them from each plugin's pinned submodule.
+SHARED FILE.  A byte-identical copy lives in every plugin repository that
+vendors this module — nine repositories vendor the shared modules, in
+different subsets. All modules share the repository version. Update them in
+the canonical repository, then materialize them from each plugin's pinned
+submodule.
 """
 
 from __future__ import annotations
