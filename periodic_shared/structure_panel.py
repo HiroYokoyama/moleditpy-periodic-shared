@@ -16,7 +16,7 @@ import os
 from html import escape
 
 SHARED_MODULE_NAME = "periodic-structure-panel"
-SHARED_MODULE_VERSION = "1.2.0"
+SHARED_MODULE_VERSION = "1.2.1"
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (

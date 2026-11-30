@@ -12,7 +12,7 @@ materialize them from each plugin's pinned submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-elements"
-SHARED_MODULE_VERSION = "1.2.0"
+SHARED_MODULE_VERSION = "1.2.1"
 
 from typing import Dict, List, Optional
 
