@@ -1,11 +1,22 @@
 """Structure source panel shared by the periodic input generators.
 
 Builds a :class:`cell_model.Cell` from the molecule currently open in MoleditPy
-(wrapped in a vacuum box), from a CIF file, from an open CIF Viewer panel, or
-from lattice parameters typed in by hand — optionally expanded to a supercell.
+(its recorded ``moleditpy_cell`` when it carries one, otherwise wrapped in a
+vacuum box), from a CIF file, from an open CIF Viewer panel, or from lattice
+parameters typed in by hand — optionally expanded to a supercell.
 
-SHARED FILE.  A byte-identical copy lives in every periodic input generator
-plugin (VASP / Quantum ESPRESSO / CP2K). All modules share the repository
+A recorded cell supplies the molecule source as it stands: the atoms are
+placed at (cartesian − origin) folded into the recorded lattice, so the
+molecule is never stretched, and the summary says the cell came from the
+molecule. A record that is not periodic in every direction is deliberately
+not consumed — the generators treat a cell as fully periodic, so honouring a
+slab record would silently change the physics — and the molecule falls back
+to the vacuum box.
+
+SHARED FILE.  A byte-identical copy lives in the Gaussian Input Generator Pro
+and the VASP / Quantum ESPRESSO / CP2K input generators, which build their
+dialogs on it; the GROMACS and OpenMM generators vendor a copy too but call
+only :func:`find_cif_viewer_widget`. All modules share the repository
 version. Update the canonical repository, then materialize each pinned copy.
 """
 
@@ -16,7 +27,7 @@ import os
 from html import escape
 
 SHARED_MODULE_NAME = "periodic-structure-panel"
-SHARED_MODULE_VERSION = "1.2.1"
+SHARED_MODULE_VERSION = "1.3.0"
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -44,6 +55,7 @@ from .cell_model import (
     formula,
     make_supercell,
     manual_cell,
+    molecule_cell_from_property,
     molecule_to_cell,
     parse_cif_file,
     primitive_cell,
@@ -407,11 +419,16 @@ class StructurePanel(QWidget):
             mol = self._source_molecule()
             if mol is None:
                 raise ValueError("No molecule is loaded in MoleditPy.")
-            cell = molecule_to_cell(
-                mol,
-                padding=self.padding(),
-                cubic=self.cubic_check.isChecked() and not self.per_axis_check.isChecked(),
-            )
+            # A cell recorded on the molecule itself (by the Cell Editor, an
+            # analyzer or the MD suite) is the user's actual cell; the vacuum
+            # box is only for molecules that carry none.
+            cell = molecule_cell_from_property(mol)
+            if cell is None:
+                cell = molecule_to_cell(
+                    mol,
+                    padding=self.padding(),
+                    cubic=self.cubic_check.isChecked() and not self.per_axis_check.isChecked(),
+                )
         if self.primitive_check.isChecked():
             # Reduce first: a supercell of the primitive cell is what the user
             # asked for, and reducing afterwards would just undo it.
@@ -433,8 +450,12 @@ class StructurePanel(QWidget):
             self.viewer_label.setText(f"Copied from the CIF Viewer panel: <b>{cell.name}</b>")
         a, b, c = cell.lengths
         alpha, beta, gamma = cell.angles
+        recorded = (
+            "Using the cell recorded on the molecule itself.<br>"
+            if cell.source == "molecule_cell" else ""
+        )
         self.summary_label.setText(
-            f"{len(cell.atoms)} atoms — {formula(cell)}<br>"
+            f"{recorded}{len(cell.atoms)} atoms — {formula(cell)}<br>"
             f"a={a:.4f} b={b:.4f} c={c:.4f} A, "
             f"alpha={alpha:.2f} beta={beta:.2f} gamma={gamma:.2f} deg, "
             f"V={cell.volume:.2f} A<sup>3</sup>"
@@ -448,7 +469,7 @@ class StructurePanel(QWidget):
         Handing it back to the preview keeps the double bonds, aromaticity and
         charges the user drew; a rebuilt molecule would show single bonds only.
         """
-        if cell is None or cell.source not in ("molecule", "manual") or self.get_molecule is None:
+        if cell is None or cell.source not in ("molecule", "manual", "molecule_cell") or self.get_molecule is None:
             return None
         try:
             molecule = self._source_molecule()

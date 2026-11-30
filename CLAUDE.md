@@ -4,26 +4,39 @@ Guidance for Claude Code working in this repository.
 
 ## What this is
 
-`moleditpy-periodic-shared` — the canonical copy of the modules the four
-periodic MoleditPy plugins share, and the only place their tests live.
+`moleditpy-periodic-shared` — the canonical copy of the modules the periodic
+MoleditPy plugins share, and the only place the modules' tests live.
 
 Nothing imports this package at runtime. A plugin is installed as a
 self-contained folder and cannot import from another plugin. Each plugin vendors
 these files via a `_periodic_shared` **git submodule** that points at a specific
 commit of this repository. At test and build time, `scripts/materialize_shared.py`
-inside each plugin copies the submodule's files into the package directory.
+inside each plugin copies the submodule's files into the package directory; which
+files a plugin takes is declared in its own `scripts/materialize-config.json`.
+
+Nine plugin repositories vendor the modules: the Gaussian Input Generator Pro
+and the VASP, Quantum ESPRESSO and CP2K input generators take all four files and
+build on the structure panel; the Slab Builder and the MD System Builder take
+`cell_model.py`, `elements.py` and `cell_preview.py`; the LAMMPS input generator
+takes only `cell_model.py` and `elements.py`; the GROMACS and OpenMM generators
+vendor all four but call only the panel's CIF Viewer lookup.
 
 ## The workflow, in order
 
 1. Edit the module in `periodic_shared/` and its test in `tests/`.
 2. `python -m pytest tests/ -v` — everything here must stay green and near 100%.
-3. Use one repository version, starting at **1.0.0**. Keep `VERSION`,
+3. Use one repository version (currently **1.3.0**). Keep `VERSION`,
    `periodic_shared.__version__`, and every file's `SHARED_MODULE_VERSION`
    identical, including modules whose implementation did not change.
-4. Commit with `Assisted-by: GPT-6 Sol`, push main, and wait for CI to pass.
-   Then push the repository tag `v1.0.0` (or the next version). The release
-   contains all shared modules together; do not create per-module tags.
-5. In each plugin repository that needs the update, advance the submodule pointer:
+4. Commit as `HiroYokoyama-bot
+   <359471711+HiroYokoyama-bot@users.noreply.github.com>` with the trailer
+   `Assisted-by: Muse Spark 1.3`, push main, and wait for CI to pass.
+   Then push an annotated tag for the version, e.g.
+   `git tag -a v1.3.0 -m "Periodic Shared 1.3.0"`. Pushing the tag runs the
+   release workflow, which verifies the version and publishes
+   `periodic-shared-v<version>.zip` as a GitHub release. The release contains
+   all shared modules together; do not create per-module tags.
+5. In each plugin repository that takes the update, advance the submodule pointer:
 
 ```bash
 cd _periodic_shared
@@ -36,10 +49,13 @@ python -m pytest tests/ -v             # verify the plugin still passes
 git push origin main
 ```
 
-6. Update and release **all four dependent plugins**. Bump each plugin's minor
-   version, run its tests, commit with `Assisted-by: GPT-6 Sol`, push main,
-   wait for CI, then push its `v<version>` tag. Update the local plugin registry
-   using its scripts or automated workflow, never by hand.
+6. Roll the release out to the dependent plugins. A plugin advances its pin
+   when it next takes an update — plugins may legitimately lag a shared
+   release, and the Gaussian input generator usually leads. When a plugin
+   takes the pin, bump its version (a pin-only update is a patch bump), run
+   its tests, commit with the same `Assisted-by: Muse Spark 1.3` trailer,
+   push main, wait for CI, then push its `v<version>` tag. Update the local
+   plugin registry using its scripts or automated workflow, never by hand.
 
 **Never edit a vendored copy inside a plugin.** The materialized files are
 listed in each plugin's `.gitignore` and are overwritten on every
@@ -49,18 +65,19 @@ listed in each plugin's `.gitignore` and are overwritten on every
 
 | File | `SHARED_MODULE_NAME` | Vendored into |
 |---|---|---|
-| `cell_model.py` | `periodic-cell-model` | all four plugins |
-| `elements.py` | `periodic-elements` | all four plugins |
-| `cell_preview.py` | `periodic-cell-preview` | all four plugins |
-| `structure_panel.py` | `periodic-structure-panel` | the three input generators |
+| `cell_model.py` | `periodic-cell-model` | all nine plugins |
+| `elements.py` | `periodic-elements` | all nine plugins |
+| `cell_preview.py` | `periodic-cell-preview` | all but the LAMMPS generator |
+| `structure_panel.py` | `periodic-structure-panel` | the four input generators that build on it; also vendored by the GROMACS and OpenMM generators, which call only `find_cif_viewer_widget` |
 
 `cell_model` imports `elements` for the element table and covalent radii, so
 those two always travel together. `cell_preview` imports RDKit and drives the
 host's PyVista plotter, and `structure_panel` imports PySide6 — all inside
 functions where possible, so a plugin's declared dependencies stay honest.
 
-The Slab Builder has its own dialog and does not use `structure_panel.py`;
-its `materialize_shared.py` copies only the first three files.
+The Slab Builder and the MD System Builder have their own dialogs and do not
+use `structure_panel.py`; their `materialize-config.json` lists only the first
+three files.
 
 ## Testing
 

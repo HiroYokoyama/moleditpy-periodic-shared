@@ -9,16 +9,17 @@ RDKit and PyVista are imported only inside the functions.  Both are supplied by
 the host, so importing this module needs nothing beyond numpy and the plugin
 keeps ``PLUGIN_DEPENDENCIES = ["numpy"]``.
 
-SHARED FILE.  A byte-identical copy lives in every periodic plugin (VASP /
-Quantum ESPRESSO / CP2K input generators and the Slab Builder). All modules
-share the repository version. Update them in the canonical repository, then
-materialize them from each plugin's pinned submodule.
+SHARED FILE.  A byte-identical copy lives in every plugin repository that
+vendors this module — nine repositories vendor the shared modules, in
+different subsets. All modules share the repository version. Update them in
+the canonical repository, then materialize them from each plugin's pinned
+submodule.
 """
 
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-preview"
-SHARED_MODULE_VERSION = "1.2.1"
+SHARED_MODULE_VERSION = "1.3.0"
 
 import logging
 from typing import List, Optional, Sequence

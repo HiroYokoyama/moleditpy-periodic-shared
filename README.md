@@ -1,45 +1,61 @@
 # MoleditPy periodic shared modules
 
-The single source of truth for the code the four periodic MoleditPy plugins
+The single source of truth for the code the periodic MoleditPy plugins
 have in common:
 
 | Module | `SHARED_MODULE_NAME` | Used by |
 |---|---|---|
-| `cell_model.py` | `periodic-cell-model` | all four |
-| `elements.py` | `periodic-elements` | all four |
-| `cell_preview.py` | `periodic-cell-preview` | all four |
-| `structure_panel.py` | `periodic-structure-panel` | the three input generators |
+| `cell_model.py` | `periodic-cell-model` | all nine plugins |
+| `elements.py` | `periodic-elements` | all nine plugins |
+| `cell_preview.py` | `periodic-cell-preview` | all but the LAMMPS generator |
+| `structure_panel.py` | `periodic-structure-panel` | the Gaussian, VASP, Quantum ESPRESSO and CP2K generators |
 
 The plugins:
+[Gaussian Input Generator Pro](https://github.com/HiroYokoyama/moleditpy_gaussian_input_generator_pro) ·
 [VASP](https://github.com/HiroYokoyama/moleditpy_vasp_input_generator) ·
 [Quantum ESPRESSO](https://github.com/HiroYokoyama/moleditpy_quantum_espresso_input_generator) ·
-[CP2K](https://github.com/HiroYokoyama/moleditpy_cp2k_input_generator) ·
-[Slab Builder](https://github.com/HiroYokoyama/moleditpy_slab_builder)
+[CP2K](https://github.com/HiroYokoyama/moleditpy_cp2k_input_generator)
+build their structure source on the panel.
+[Slab Builder](https://github.com/HiroYokoyama/moleditpy_slab_builder) and
+[MD System Builder](https://github.com/HiroYokoyama/moleditpy_md_system_builder)
+take the cell model, the elements and the preview without the panel; the
+[LAMMPS](https://github.com/HiroYokoyama/moleditpy_lammps_input_generator)
+generator takes only the cell model and the elements. The
+[GROMACS](https://github.com/HiroYokoyama/moleditpy_gromacs_input_generator) and
+[OpenMM](https://github.com/HiroYokoyama/moleditpy_openmm_script_generator)
+generators vendor all four files but call only the panel's CIF Viewer lookup.
+Each plugin declares the files it takes in its own
+`scripts/materialize-config.json`.
 
 ## Why the code is copied rather than imported
 
 A MoleditPy plugin is installed as a self-contained folder in the plugins
-directory. It cannot import from another plugin, so **every plugin carries a
-byte-identical copy** of the modules above. This repository is where they are
-edited and tested; the copies are written by a script and verified by a hash.
+directory. It cannot import from another plugin, so **every plugin carries
+byte-identical copies** of the modules it takes. This repository is where they
+are edited and tested; the copies are written by each plugin's materialize
+script and verified against the plugin's pinned submodule.
 
 ## Version and release workflow
 
-All shared modules use one repository version, starting at **1.0.0**.
+All shared modules use one repository version (currently **1.3.0**).
 Keep `VERSION`, `periodic_shared.__version__`, and every
-`SHARED_MODULE_VERSION` identical. Releases use `v1.0.0` style tags and
-include every module in one archive.
+`SHARED_MODULE_VERSION` identical. Releases use annotated `v<version>` tags;
+pushing one runs the release workflow, which publishes
+`periodic-shared-v<version>.zip` holding every module in one archive.
 
 1. Edit the canonical modules and their tests; run `python -m pytest tests/ -v`.
 2. Bump the repository version and all module version declarations together.
-3. Commit, push main, and wait for CI before pushing the `v<version>` tag.
-4. In each of the four plugins, advance `_periodic_shared` to that release
-   commit and run `python scripts/materialize_shared.py`.
-5. Run each plugin's tests, bump its minor version, push main, wait for CI,
-   then push its own `v<version>` release tag.
+3. Commit, push main, and wait for CI before pushing the annotated
+   `v<version>` tag.
+4. In each plugin that takes the update, advance `_periodic_shared` to that
+   release commit and run `python scripts/materialize_shared.py`. Plugins may
+   lag a shared release and pick it up when they are next touched; the
+   Gaussian generator usually leads.
+5. Run the plugin's tests, bump its version, push main, wait for CI, then push
+   its own `v<version>` release tag.
 
-Never edit materialized copies directly. The submodule pins the shared commit
-and materialization records the module versions and hashes.
+Never edit materialized copies directly. The submodule pins the shared commit,
+and each plugin's tests compare its materialized copies against that pin.
 
 ## Checking without changing anything
 
@@ -47,10 +63,13 @@ and materialization records the module versions and hashes.
 python scripts/sync_shared.py ../moleditpy_slab_builder --check
 ```
 
-Exits non-zero and names the file if a plugin's copy has drifted. Each plugin
-also runs `tests/test_shared_materialized.py`, which compares its vendored files
-against the `.shared-versions.json` written by the sync — so a copy edited by
-hand in a plugin fails that plugin's own CI.
+Exits non-zero and names the file if a plugin's copy has drifted. This
+repository's CI runs that check against the four original plugins as an
+informational report — a plugin legitimately lags until it takes the pin, so
+it must not fail the build. Each plugin also runs
+`tests/test_shared_materialized.py`, which compares its materialized files
+byte for byte against its pinned `_periodic_shared` submodule — so a copy
+edited by hand in a plugin fails that plugin's own CI.
 
 ## What lives where
 

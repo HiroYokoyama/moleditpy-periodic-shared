@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import sys
@@ -62,10 +63,11 @@ class _FakeAtom:
 
 
 class _FakeMol:
-    def __init__(self, symbols, coords, customs=None):
+    def __init__(self, symbols, coords, customs=None, props=None):
         customs = customs or [None] * len(symbols)
         self._atoms = [_FakeAtom(s, c) for s, c in zip(symbols, customs)]
         self._conf = _FakeConformer(coords)
+        self._props = dict(props or {})
 
     def GetNumAtoms(self):
         return len(self._atoms)
@@ -75,6 +77,12 @@ class _FakeMol:
 
     def GetConformer(self):
         return self._conf
+
+    def HasProp(self, name):
+        return name in self._props
+
+    def GetProp(self, name):
+        return self._props[name]
 
 
 # -- lattice ---------------------------------------------------------------
@@ -343,6 +351,136 @@ def test_manual_cell_rejects_an_impossible_lattice():
 def test_manual_cell_requires_molecule():
     with pytest.raises(ValueError):
         cm.manual_cell(None, (10.0, 10.0, 10.0), (90.0, 90.0, 90.0))
+
+
+# -- recorded cell (moleditpy_cell) -----------------------------------------
+
+
+def _record(lattice, origin=None, pbc=(True, True, True)):
+    payload = {"lattice": np.asarray(lattice, dtype=float).tolist(), "pbc": list(pbc)}
+    if origin is not None:
+        payload["origin"] = list(origin)
+    return json.dumps(payload)
+
+
+_CUBIC_5 = np.diag([5.0, 5.0, 5.0])
+
+
+def _mol_with_record(symbols, coords, record, customs=None):
+    return _FakeMol(symbols, coords, customs=customs, props={cm.CELL_PROPERTY: record})
+
+
+def test_cell_from_property_reads_a_record():
+    mol = _mol_with_record(["Fe"], [[0.0, 0.0, 0.0]], _record(_CUBIC_5, origin=(1.0, 2.0, 3.0)))
+    lattice, origin, pbc = cm.cell_from_property(mol)
+    assert np.allclose(lattice, _CUBIC_5)
+    assert np.allclose(origin, [1.0, 2.0, 3.0])
+    assert pbc == (True, True, True)
+
+
+def test_cell_from_property_defaults_the_origin_to_zero():
+    mol = _mol_with_record(["Fe"], [[0.0, 0.0, 0.0]], _record(_CUBIC_5))
+    _, origin, _ = cm.cell_from_property(mol)
+    assert np.allclose(origin, [0.0, 0.0, 0.0])
+
+
+def test_cell_from_property_without_a_record():
+    assert cm.cell_from_property(_FakeMol(["Fe"], [[0.0, 0.0, 0.0]])) is None
+    assert cm.cell_from_property(None) is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "not json",
+        "[1, 2, 3]",
+        json.dumps({"pbc": [True, True, True]}),
+        json.dumps({"lattice": _CUBIC_5.tolist()}),
+        json.dumps({"lattice": [[5.0, 0.0], [0.0, 5.0]], "pbc": [True, True, True]}),
+        json.dumps({"lattice": [[0.0, 0.0, 0.0]] * 3, "pbc": [True, True, True]}),
+        json.dumps({"lattice": [[5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 5.0]],
+                    "pbc": [True, True, True]}),
+        json.dumps({"lattice": "abc", "pbc": [True, True, True]}),
+        json.dumps({"lattice": _CUBIC_5.tolist(), "origin": [0.0, 0.0],
+                    "pbc": [True, True, True]}),
+        json.dumps({"lattice": _CUBIC_5.tolist(), "pbc": [True, True]}),
+        json.dumps({"lattice": _CUBIC_5.tolist(), "pbc": ["yes", "yes", "yes"]}),
+    ],
+)
+def test_cell_from_property_rejects_malformed_records(payload):
+    mol = _mol_with_record(["Fe"], [[0.0, 0.0, 0.0]], payload)
+    assert cm.cell_from_property(mol) is None
+    assert cm.molecule_cell_from_property(mol) is None
+
+
+def test_cell_from_property_rejects_non_finite_values():
+    payload = json.dumps(
+        {"lattice": [[float("nan"), 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+         "pbc": [True, True, True]}
+    )
+    mol = _mol_with_record(["Fe"], [[0.0, 0.0, 0.0]], payload)
+    assert cm.cell_from_property(mol) is None
+
+
+def test_molecule_cell_from_property_uses_the_recorded_lattice():
+    lattice = cm.cell_vectors((5.0, 6.0, 7.0), (80.0, 100.0, 110.0))
+    mol = _mol_with_record(["Fe"], [[1.0, 2.0, 3.0]], _record(lattice))
+    cell = cm.molecule_cell_from_property(mol)
+    assert cell.source == "molecule_cell"
+    assert np.allclose(cell.lattice, lattice)
+    assert cell.lengths == pytest.approx((5.0, 6.0, 7.0))
+    assert cell.angles == pytest.approx((80.0, 100.0, 110.0))
+    assert len(cell.atoms) == 1
+    assert cell.atoms[0].source_index == 0
+    assert np.allclose(cell.atoms[0].cart, [1.0, 2.0, 3.0])
+
+
+def test_molecule_cell_from_property_folds_positions():
+    mol = _mol_with_record(["Fe"], [[7.5, -1.0, 0.0]], _record(_CUBIC_5))
+    cell = cm.molecule_cell_from_property(mol)
+    assert np.allclose(cell.atoms[0].fract, [0.5, 0.8, 0.0])
+    assert np.allclose(cell.atoms[0].cart, [2.5, 4.0, 0.0])
+
+
+def test_molecule_cell_from_property_subtracts_the_origin():
+    record = _record(_CUBIC_5, origin=(0.5, 0.5, 0.5))
+    mol = _mol_with_record(["Fe", "Fe"], [[1.5, 1.5, 1.5], [0.0, 0.0, 0.0]], record)
+    cell = cm.molecule_cell_from_property(mol)
+    assert np.allclose(cell.atoms[0].cart, [1.0, 1.0, 1.0])
+    assert np.allclose(cell.atoms[1].cart, [4.5, 4.5, 4.5])
+
+
+def test_molecule_cell_from_property_keeps_atoms_inside_the_cell():
+    lattice = cm.cell_vectors((6.0, 7.0, 8.0), (75.0, 95.0, 105.0))
+    record = _record(lattice, origin=(-2.0, 0.25, 3.0))
+    mol = _mol_with_record(["O", "H"], [[1.0, 2.0, 3.0], [9.0, -4.0, 0.5]], record)
+    cell = cm.molecule_cell_from_property(mol)
+    for atom in cell.atoms:
+        assert np.all(atom.fract >= 0.0) and np.all(atom.fract < 1.0)
+        assert np.allclose(atom.cart, atom.fract @ cell.lattice)
+
+
+def test_molecule_cell_from_property_drops_ghosts():
+    mol = _mol_with_record(
+        ["C", "H"], [[0, 0, 0], [1.0, 0, 0]], _record(_CUBIC_5), customs=[None, "Bq"]
+    )
+    cell = cm.molecule_cell_from_property(mol)
+    assert [atom.element for atom in cell.atoms] == ["C"]
+    assert cell.ghosts_dropped == 1
+
+
+def test_molecule_cell_from_property_ignores_partial_pbc():
+    record = _record(_CUBIC_5, pbc=(True, True, False))
+    mol = _mol_with_record(["Fe"], [[1.0, 1.0, 1.0]], record)
+    # The reader reports the record; the builder refuses it, because the
+    # generators would treat the cell as periodic along c as well.
+    assert cm.cell_from_property(mol) is not None
+    assert cm.molecule_cell_from_property(mol) is None
+
+
+def test_molecule_cell_from_property_without_a_record():
+    assert cm.molecule_cell_from_property(_FakeMol(["Fe"], [[0.0, 0.0, 0.0]])) is None
+    assert cm.molecule_cell_from_property(None) is None
 
 
 # -- helpers ---------------------------------------------------------------
