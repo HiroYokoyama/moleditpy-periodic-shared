@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import types
@@ -22,9 +23,9 @@ from test_cell_model import CUBIC_CIF, _FakeMol  # noqa: E402
 @pytest.mark.parametrize(
     "module,name,version",
     [
-        (cm, "periodic-cell-model", "1.2.1"),
-        (sp, "periodic-structure-panel", "1.2.1"),
-        (__import__("periodic_shared.elements", fromlist=["x"]), "periodic-elements", "1.2.1"),
+        (cm, "periodic-cell-model", "1.3.0"),
+        (sp, "periodic-structure-panel", "1.3.0"),
+        (__import__("periodic_shared.elements", fromlist=["x"]), "periodic-elements", "1.3.0"),
     ],
 )
 def test_shared_module_identity(module, name, version):
@@ -347,6 +348,46 @@ def test_panel_summary_labels_viewer_source(panel):
     panel.source_combo.setCurrentText(sp.SOURCE_VIEWER)
     panel.refresh_summary(panel.build_cell())
     assert "CIF Viewer" in panel.viewer_label.text()
+
+
+def _recorded_mol(pbc=(True, True, True), payload=None):
+    if payload is None:
+        payload = json.dumps({
+            "lattice": [[6.0, 0.0, 0.0], [0.0, 7.0, 0.0], [0.0, 0.0, 8.0]],
+            "origin": [0.0, 0.0, 0.0],
+            "pbc": list(pbc),
+        })
+    return _FakeMol(
+        ["O", "H", "H"], [[1, 1, 1], [1.96, 1, 1], [0.76, 1.9, 1]],
+        props={cm.CELL_PROPERTY: payload},
+    )
+
+
+def test_panel_molecule_source_honours_a_recorded_cell(qapp):
+    mol = _recorded_mol()
+    widget = sp.StructurePanel(get_molecule=lambda: mol)
+    cell = widget.build_cell()
+    assert cell.source == "molecule_cell"
+    assert cell.lengths == pytest.approx((6.0, 7.0, 8.0))
+    assert len(cell.atoms) == 3
+    widget.refresh_summary(cell)
+    assert "recorded on the molecule" in widget.summary_label.text()
+    assert widget.source_template(cell) is mol
+    widget.deleteLater()
+
+
+def test_panel_molecule_source_falls_back_for_partial_pbc(qapp):
+    widget = sp.StructurePanel(get_molecule=lambda: _recorded_mol(pbc=(True, True, False)))
+    cell = widget.build_cell()
+    assert cell.source == "molecule"
+    widget.deleteLater()
+
+
+def test_panel_molecule_source_falls_back_for_a_malformed_record(qapp):
+    widget = sp.StructurePanel(get_molecule=lambda: _recorded_mol(payload="{broken"))
+    cell = widget.build_cell()
+    assert cell.source == "molecule"
+    widget.deleteLater()
 
 
 # -- automatic 3D preview ---------------------------------------------------

@@ -15,12 +15,13 @@ materialize them from each plugin's pinned submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-model"
-SHARED_MODULE_VERSION = "1.2.1"
+SHARED_MODULE_VERSION = "1.3.0"
 
 from dataclasses import dataclass, replace
 from collections import Counter
 from functools import lru_cache
 import itertools
+import json
 import math
 import re
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
@@ -951,6 +952,96 @@ def manual_cell(
         atoms=atoms,
         space_group="P 1",
         source="manual",
+        ghosts_dropped=int(dropped),
+    )
+
+
+#: Molecule string property other MoleditPy tools use to record the cell a
+#: molecule belongs to (the MD suite, the result analyzers, the Cell Editor).
+CELL_PROPERTY = "moleditpy_cell"
+
+
+def cell_from_property(mol):
+    """The ``moleditpy_cell`` record on a molecule, or None.
+
+    The record is a JSON object: ``lattice`` holds the three cell vectors in
+    Angstrom as rows, ``origin`` is the corner the cell starts from and
+    ``pbc`` flags the periodic directions.  Returns ``(lattice, origin,
+    pbc)``, with the origin defaulting to zero when the record omits it, or
+    None when the property is absent or fails validation — an untrustworthy
+    record must not silently replace the vacuum box.
+    """
+    if mol is None:
+        return None
+    try:
+        if not mol.HasProp(CELL_PROPERTY):
+            return None
+        payload = json.loads(mol.GetProp(CELL_PROPERTY))
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    try:
+        lattice = np.asarray(payload["lattice"], dtype=float)
+        origin = np.asarray(payload.get("origin", [0.0, 0.0, 0.0]), dtype=float)
+        flags = payload["pbc"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if lattice.shape != (3, 3) or origin.shape != (3,):
+        return None
+    if not (np.isfinite(lattice).all() and np.isfinite(origin).all()):
+        return None
+    if abs(float(np.linalg.det(lattice))) < 1e-8:
+        return None
+    if (
+        not isinstance(flags, (list, tuple))
+        or len(flags) != 3
+        or not all(isinstance(flag, bool) for flag in flags)
+    ):
+        return None
+    return lattice, origin, tuple(bool(flag) for flag in flags)
+
+
+def molecule_cell_from_property(mol, name: str = "molecule") -> Optional[Cell]:
+    """The cell recorded on the molecule itself, or None when there is none.
+
+    The atoms are placed at (cartesian - origin) folded into the recorded
+    lattice, the placement :func:`manual_cell` uses for a typed-in lattice,
+    so the molecule itself is never stretched — only its periodic images
+    move.  Only a fully periodic record is consumed: the input generators
+    treat a cell as periodic in every direction, so honouring a slab record
+    (partial ``pbc``) would silently change the physics.
+    """
+    record = cell_from_property(mol)
+    if record is None:
+        return None
+    lattice, origin, pbc = record
+    if not all(pbc):
+        return None
+    labels, elements, coords, indices, dropped = _molecule_sites(mol)
+    fract = wrap_fractional(
+        cartesian_to_fractional(np.asarray(coords, dtype=float) - origin, lattice)
+    )
+    atoms = tuple(
+        CellAtom(
+            label=labels[index],
+            element=normalize_element(elements[index]),
+            fract=fract[index],
+            cart=fractional_to_cartesian(fract[index], lattice),
+            occupancy=1.0,
+            source_index=int(indices[index]),
+        )
+        for index in range(len(fract))
+    )
+    lengths, angles = lattice_parameters(lattice)
+    return Cell(
+        name=name,
+        lengths=lengths,
+        angles=angles,
+        lattice=lattice,
+        atoms=atoms,
+        space_group="P 1",
+        source="molecule_cell",
         ghosts_dropped=int(dropped),
     )
 
