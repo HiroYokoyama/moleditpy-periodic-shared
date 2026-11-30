@@ -22,9 +22,9 @@ from test_cell_model import CUBIC_CIF, _FakeMol  # noqa: E402
 @pytest.mark.parametrize(
     "module,name,version",
     [
-        (cm, "periodic-cell-model", "1.1.1"),
-        (sp, "periodic-structure-panel", "1.1.1"),
-        (__import__("periodic_shared.elements", fromlist=["x"]), "periodic-elements", "1.1.1"),
+        (cm, "periodic-cell-model", "1.2.0"),
+        (sp, "periodic-structure-panel", "1.2.0"),
+        (__import__("periodic_shared.elements", fromlist=["x"]), "periodic-elements", "1.2.0"),
     ],
 )
 def test_shared_module_identity(module, name, version):
@@ -232,6 +232,55 @@ def test_panel_requires_a_molecule(qapp):
     widget.deleteLater()
 
 
+def test_panel_manual_source(panel):
+    panel.source_combo.setCurrentText(sp.SOURCE_MANUAL)
+    for spin, value in zip(panel.manual_length_spins, (5.0, 6.0, 7.0)):
+        spin.setValue(value)
+    for spin, value in zip(panel.manual_angle_spins, (80.0, 100.0, 110.0)):
+        spin.setValue(value)
+    cell = panel.build_cell()
+    assert cell.source == "manual"
+    assert cell.lengths == (5.0, 6.0, 7.0)
+    assert cell.angles == (80.0, 100.0, 110.0)
+    assert len(cell.atoms) == 3
+    assert panel.manual_widget.isVisibleTo(panel) or not panel.manual_widget.isHidden()
+    assert panel.mol_widget.isHidden()
+    assert panel.cif_widget.isHidden()
+
+
+def test_panel_manual_source_requires_a_molecule(qapp):
+    widget = sp.StructurePanel(get_molecule=lambda: None)
+    widget.source_combo.setCurrentText(sp.SOURCE_MANUAL)
+    with pytest.raises(ValueError, match="No molecule"):
+        widget.build_cell()
+    widget.deleteLater()
+
+
+def test_panel_manual_source_rejects_an_impossible_lattice(panel):
+    panel.source_combo.setCurrentText(sp.SOURCE_MANUAL)
+    for spin in panel.manual_angle_spins:
+        spin.setValue(170.0)
+    with pytest.raises(ValueError):
+        panel.build_cell()
+
+
+def test_panel_manual_settings_round_trip(panel, qapp):
+    panel.source_combo.setCurrentText(sp.SOURCE_MANUAL)
+    for spin, value in zip(panel.manual_length_spins, (4.5, 5.5, 6.5)):
+        spin.setValue(value)
+    for spin, value in zip(panel.manual_angle_spins, (75.0, 95.0, 105.0)):
+        spin.setValue(value)
+    settings = panel.read_settings()
+    assert settings["manual_lengths"] == [4.5, 5.5, 6.5]
+    assert settings["manual_angles"] == [75.0, 95.0, 105.0]
+    other = sp.StructurePanel(get_molecule=lambda: None)
+    other.apply_settings(settings)
+    assert other.source_combo.currentText() == sp.SOURCE_MANUAL
+    assert other.manual_lengths() == (4.5, 5.5, 6.5)
+    assert other.manual_angles() == (75.0, 95.0, 105.0)
+    other.deleteLater()
+
+
 def test_panel_applies_supercell(panel):
     panel.repeat_spins[0].setValue(2)
     panel.repeat_spins[2].setValue(3)
@@ -261,6 +310,8 @@ def test_panel_settings_roundtrip(panel):
         "padding_axes": [1.0, 2.0, 12.0],
         "cubic_box": True,
         "cif_path": panel._cif_path,
+        "manual_lengths": [10.0, 10.0, 10.0],
+        "manual_angles": [90.0, 90.0, 90.0],
         "expand_symmetry": False,
         "primitive_cell": True,
         "auto_preview_3d": False,

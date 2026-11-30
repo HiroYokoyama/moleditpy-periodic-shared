@@ -15,7 +15,7 @@ materialize them from each plugin's pinned submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-model"
-SHARED_MODULE_VERSION = "1.1.1"
+SHARED_MODULE_VERSION = "1.2.0"
 
 from dataclasses import dataclass, replace
 from collections import Counter
@@ -913,6 +913,45 @@ def molecule_to_cell(
         labels=labels,
         source_indices=indices,
         ghosts_dropped=dropped,
+    )
+
+
+def manual_cell(
+    mol,
+    lengths: Sequence[float],
+    angles: Sequence[float],
+    name: str = "manual",
+) -> Cell:
+    """Place the open molecule in a cell whose lattice the user typed in.
+
+    Cartesian positions are kept as they stand and folded into the cell, so
+    the molecule itself is never stretched — only its periodic images move.
+    """
+    labels, elements, coords, indices, dropped = _molecule_sites(mol)
+    lattice = cell_vectors(lengths, angles)
+    fract = wrap_fractional(
+        cartesian_to_fractional(np.asarray(coords, dtype=float), lattice)
+    )
+    atoms = tuple(
+        CellAtom(
+            label=labels[index],
+            element=normalize_element(elements[index]),
+            fract=fract[index],
+            cart=fractional_to_cartesian(fract[index], lattice),
+            occupancy=1.0,
+            source_index=int(indices[index]),
+        )
+        for index in range(len(fract))
+    )
+    return Cell(
+        name=name,
+        lengths=tuple(float(value) for value in lengths),
+        angles=tuple(float(value) for value in angles),
+        lattice=lattice,
+        atoms=atoms,
+        space_group="P 1",
+        source="manual",
+        ghosts_dropped=int(dropped),
     )
 
 
