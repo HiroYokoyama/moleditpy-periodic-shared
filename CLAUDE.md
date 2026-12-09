@@ -28,9 +28,8 @@ vendor all four but call only the panel's CIF Viewer lookup.
 3. Use one repository version (currently **1.4.1**). Keep `VERSION`,
    `periodic_shared.__version__`, and every file's `SHARED_MODULE_VERSION`
    identical, including modules whose implementation did not change.
-4. Commit as `HiroYokoyama-bot
-   <359471711+HiroYokoyama-bot@users.noreply.github.com>` with an attribution
-   trailer (see "Commit attribution" below), push main, and wait for CI to pass.
+4. Commit under the repository's configured git identity, with an attribution
+   trailer (see "Commit attribution" below). Push main, and wait for CI to pass.
    Then push an annotated tag for the version, e.g.
    `git tag -a v1.4.1 -m "Periodic Shared 1.4.1"`. Pushing the tag runs the
    release workflow, which verifies the version and publishes
