@@ -19,7 +19,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-preview"
-SHARED_MODULE_VERSION = "1.4.0"
+SHARED_MODULE_VERSION = "1.4.1"
 
 import logging
 from typing import List, Optional, Sequence

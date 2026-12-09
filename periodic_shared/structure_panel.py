@@ -28,7 +28,7 @@ from html import escape
 from types import SimpleNamespace
 
 SHARED_MODULE_NAME = "periodic-structure-panel"
-SHARED_MODULE_VERSION = "1.4.0"
+SHARED_MODULE_VERSION = "1.4.1"
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -86,7 +86,8 @@ def find_cif_viewer_widget(main_window):
         return None
 
     hub = getattr(main_window, CIF_VIEWER_ATTR, None)
-    if getattr(hub, "api_version", 0) >= 1:
+    version = getattr(hub, "api_version", None)
+    if type(version) is int and version >= 1:
         # CIF Viewer 2.1.0+: its public API.  None means no structure is shown.
         try:
             structure = hub.structure()
