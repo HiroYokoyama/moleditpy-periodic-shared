@@ -12,6 +12,16 @@ that plugin advances its pin to the new version.
 Bugs that produced wrong results without any visible error are marked
 **Wrong results**, with the versions they affected and what to redo.
 
+## 1.4.0 — 2026-12-09
+
+- `moleditpy_cell` records have a format version. Writers put `"version": 1` in
+  the record. `cell_from_property` reads a record without a version as version 1,
+  as every record written before is, and refuses any other version rather than
+  misread a later format. The format and its rules are in the README.
+- The CIF Viewer lookup (`find_cif_viewer_widget`) uses the CIF Viewer's public
+  API, `mw.moleditpy_cif_viewer` (CIF Viewer 2.1.0 and later), first. It falls
+  back to the old window scan for older viewers.
+
 ## 1.3.0 — 2026-11-30
 
 - cell_model: new `cell_from_property` and `molecule_cell_from_property`. A valid, fully periodic `moleditpy_cell` record stored on the open molecule is now read back, so the cell a molecule was built with can be recovered instead of guessed.
