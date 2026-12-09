@@ -1193,3 +1193,19 @@ def test_two_coincident_sites_are_only_tried_once():
     ])
     found = cm.translation_symmetries(cell)
     assert len(found) == len({tuple(np.round(s, 4)) for s in found})
+
+
+def test_cell_from_property_reads_version_1_records():
+    record = json.loads(_record(_CUBIC_5))
+    record["version"] = 1
+    mol = _mol_with_record(["Fe"], [[0.0, 0.0, 0.0]], json.dumps(record))
+    assert cm.cell_from_property(mol) is not None
+
+
+@pytest.mark.parametrize("version", [2, 0, "1", 1.0, True, None])
+def test_cell_from_property_refuses_other_record_versions(version):
+    record = json.loads(_record(_CUBIC_5))
+    record["version"] = version
+    mol = _mol_with_record(["Fe"], [[0.0, 0.0, 0.0]], json.dumps(record))
+    assert cm.cell_from_property(mol) is None
+    assert cm.molecule_cell_from_property(mol) is None

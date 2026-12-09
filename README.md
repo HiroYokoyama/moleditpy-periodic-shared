@@ -37,7 +37,7 @@ script and verified against the plugin's pinned submodule.
 
 ## Version and release workflow
 
-All shared modules use one repository version (currently **1.3.0**).
+All shared modules use one repository version (currently **1.4.0**).
 Keep `VERSION`, `periodic_shared.__version__`, and every
 `SHARED_MODULE_VERSION` identical. Releases use annotated `v<version>` tags;
 pushing one runs the release workflow, which publishes
@@ -78,6 +78,34 @@ edited by hand in a plugin fails that plugin's own CI.
 - Plugin-specific code — writers, dialogs, pseudopotential handling — stays in
   the plugin, and each plugin's coverage now measures only what it owns
   (`.coveragerc` omits the vendored files).
+
+## The `moleditpy_cell` record (version 1)
+
+The periodic plugins record a molecule's cell as the RDKit molecule property
+`moleditpy_cell`, a JSON object:
+
+```json
+{"version": 1, "lattice": [[ax, ay, az], [bx, by, bz], [cx, cy, cz]], "origin": [0, 0, 0], "pbc": [true, true, true]}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `version` | Format version, the integer `1`. A record written before 1.4.0 has no `version` and is read as version 1. |
+| `lattice` | The three cell vectors in Angstrom, as rows. Must be finite and not degenerate. |
+| `origin` | Optional. The corner the cell starts from, in Angstrom. Defaults to zero. |
+| `pbc` | The periodic directions, three booleans. |
+
+Rules for version 1:
+
+- **Readers** refuse a record whose `version` is anything other than the integer
+  `1`, rather than guess what a later format means.
+- **Readers ignore keys they do not know.** New optional keys may be added within
+  version 1. Changing the meaning or the units of a key, or removing one, needs
+  version 2.
+- **Writers** write `"version": 1`.
+
+`cell_model.cell_from_property` is the reference reader. `CELL_RECORD_VERSION`
+holds the version it reads, and `cell_record_version_ok` performs the version check.
 
 ## Licence
 
