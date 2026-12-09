@@ -29,8 +29,8 @@ vendor all four but call only the panel's CIF Viewer lookup.
    `periodic_shared.__version__`, and every file's `SHARED_MODULE_VERSION`
    identical, including modules whose implementation did not change.
 4. Commit as `HiroYokoyama-bot
-   <359471711+HiroYokoyama-bot@users.noreply.github.com>` with the trailer
-   `Assisted-by: Muse Spark 1.3`, push main, and wait for CI to pass.
+   <359471711+HiroYokoyama-bot@users.noreply.github.com>` with an attribution
+   trailer (see "Commit attribution" below), push main, and wait for CI to pass.
    Then push an annotated tag for the version, e.g.
    `git tag -a v1.4.0 -m "Periodic Shared 1.4.0"`. Pushing the tag runs the
    release workflow, which verifies the version and publishes
@@ -53,7 +53,7 @@ git push origin main
    when it next takes an update — plugins may legitimately lag a shared
    release, and the Gaussian input generator usually leads. When a plugin
    takes the pin, bump its version (a pin-only update is a patch bump), run
-   its tests, commit with the same `Assisted-by: Muse Spark 1.3` trailer,
+   its tests, commit with an attribution trailer naming the model used,
    push main, wait for CI, then push its `v<version>` tag. Update the local
    plugin registry using its scripts or automated workflow, never by hand.
 
@@ -96,3 +96,11 @@ Real PySide6 and RDKit, offscreen via `QT_QPA_PLATFORM`. RDKit-dependent tests u
   CIFs that carry no symmetry-operation loop). Do not add hard dependencies:
   everything here must work on numpy alone plus what the host supplies.
 - Comments explain why, not what, and only where the reason is not obvious.
+
+## Commit attribution
+
+End every commit message with an `Assisted-by:` or `Co-Authored-By:` trailer
+that names the model which did the work, with its version, for example
+`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` or
+`Assisted-by: <model name and version>`. Name the model actually in use: never
+copy a model name from an earlier commit or from an example.
