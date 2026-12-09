@@ -25,9 +25,10 @@ from __future__ import annotations
 import logging
 import os
 from html import escape
+from types import SimpleNamespace
 
 SHARED_MODULE_NAME = "periodic-structure-panel"
-SHARED_MODULE_VERSION = "1.3.0"
+SHARED_MODULE_VERSION = "1.4.0"
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -70,16 +71,29 @@ SOURCES = (SOURCE_MOLECULE, SOURCE_CIF, SOURCE_VIEWER, SOURCE_MANUAL)
 #: Suffixes accepted by drag and drop.  mmCIF uses .mmcif or .cif alike.
 CIF_SUFFIXES = (".cif", ".mmcif")
 
+#: Main-window attribute holding the CIF Viewer's public API (version 1).
+CIF_VIEWER_ATTR = "moleditpy_cif_viewer"
+
 
 def find_cif_viewer_widget(main_window):
-    """Locate the CIF Viewer plugin's panel widget, or None.
+    """An object whose ``structure`` is the CIF Viewer's structure, or None.
 
-    Plugin windows are namespaced per plugin, so ``context.get_window()`` cannot
-    reach another plugin's dock — go through the plugin manager's registry and
-    fall back to a widget scan.
+    CIF Viewer 2.1.0 and later publish ``mw.moleditpy_cif_viewer``.  Older
+    releases have no API: their dock is found through the plugin manager's
+    window registry, falling back to a widget scan.
     """
     if main_window is None:
         return None
+
+    hub = getattr(main_window, CIF_VIEWER_ATTR, None)
+    if getattr(hub, "api_version", 0) >= 1:
+        # CIF Viewer 2.1.0+: its public API.  None means no structure is shown.
+        try:
+            structure = hub.structure()
+        except Exception as exc:  # pragma: no cover - other plugin's failure
+            logging.debug("CIF Viewer API structure() failed: %s", exc)
+            return None
+        return None if structure is None else SimpleNamespace(structure=structure)
 
     def _holder(window):
         if window is None:

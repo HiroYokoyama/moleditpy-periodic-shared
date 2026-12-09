@@ -16,7 +16,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-model"
-SHARED_MODULE_VERSION = "1.3.0"
+SHARED_MODULE_VERSION = "1.4.0"
 
 from dataclasses import dataclass, replace
 from collections import Counter
@@ -961,6 +961,16 @@ def manual_cell(
 #: molecule belongs to (the MD suite, the result analyzers, the Cell Editor).
 CELL_PROPERTY = "moleditpy_cell"
 
+#: Format version of that record.  A record without ``version`` is version 1;
+#: a reader refuses any other version rather than guess at its meaning.
+CELL_RECORD_VERSION = 1
+
+
+def cell_record_version_ok(payload) -> bool:
+    """True when a ``moleditpy_cell`` record is a version this module reads."""
+    version = payload.get("version", CELL_RECORD_VERSION)
+    return type(version) is int and version == CELL_RECORD_VERSION
+
 
 def cell_from_property(mol):
     """The ``moleditpy_cell`` record on a molecule, or None.
@@ -980,7 +990,7 @@ def cell_from_property(mol):
         payload = json.loads(mol.GetProp(CELL_PROPERTY))
     except (AttributeError, TypeError, ValueError):
         return None
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not cell_record_version_ok(payload):
         return None
     try:
         lattice = np.asarray(payload["lattice"], dtype=float)

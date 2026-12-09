@@ -23,9 +23,9 @@ from test_cell_model import CUBIC_CIF, _FakeMol  # noqa: E402
 @pytest.mark.parametrize(
     "module,name,version",
     [
-        (cm, "periodic-cell-model", "1.3.0"),
-        (sp, "periodic-structure-panel", "1.3.0"),
-        (__import__("periodic_shared.elements", fromlist=["x"]), "periodic-elements", "1.3.0"),
+        (cm, "periodic-cell-model", "1.4.0"),
+        (sp, "periodic-structure-panel", "1.4.0"),
+        (__import__("periodic_shared.elements", fromlist=["x"]), "periodic-elements", "1.4.0"),
     ],
 )
 def test_shared_module_identity(module, name, version):
@@ -920,3 +920,31 @@ def test_a_source_that_can_only_move_is_refused(panel, tmp_path):
     panel.dropEvent(event)
     assert not event.isAccepted()
     assert panel.cif_edit.text() == ""
+
+
+class _CifViewerApi:
+    api_version = 1
+
+    def __init__(self, structure):
+        self._structure = structure
+
+    def structure(self):
+        return self._structure
+
+
+def test_find_cif_viewer_widget_prefers_the_public_api():
+    structure = _viewer_structure()
+    stale = types.SimpleNamespace(structure=_viewer_structure())
+    main_window = types.SimpleNamespace(
+        moleditpy_cif_viewer=_CifViewerApi(structure),
+        plugin_manager=types.SimpleNamespace(
+            plugin_windows={"CIF Viewer": {"cif_viewer_panel": stale}}
+        ),
+    )
+    holder = sp.find_cif_viewer_widget(main_window)
+    assert holder.structure is structure
+
+
+def test_find_cif_viewer_widget_api_without_a_structure_is_none():
+    main_window = types.SimpleNamespace(moleditpy_cif_viewer=_CifViewerApi(None))
+    assert sp.find_cif_viewer_widget(main_window) is None
