@@ -37,7 +37,7 @@ script and verified against the plugin's pinned submodule.
 
 ## Version and release workflow
 
-All shared modules use one repository version (currently **1.4.0**).
+All shared modules use one repository version (currently **1.4.1**).
 Keep `VERSION`, `periodic_shared.__version__`, and every
 `SHARED_MODULE_VERSION` identical. Releases use annotated `v<version>` tags;
 pushing one runs the release workflow, which publishes

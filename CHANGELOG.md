@@ -12,6 +12,12 @@ that plugin advances its pin to the new version.
 Bugs that produced wrong results without any visible error are marked
 **Wrong results**, with the versions they affected and what to redo.
 
+## 1.4.1 — 2026-12-09
+
+- The CIF Viewer lookup accepts only an integer `api_version`. A main window
+  whose attribute held something else, such as a test double, used to raise
+  `TypeError` instead of falling back to the old window scan.
+
 ## 1.4.0 — 2026-12-09
 
 - `moleditpy_cell` records have a format version. Writers put `"version": 1` in

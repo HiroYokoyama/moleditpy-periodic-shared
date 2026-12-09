@@ -23,9 +23,9 @@ from test_cell_model import CUBIC_CIF, _FakeMol  # noqa: E402
 @pytest.mark.parametrize(
     "module,name,version",
     [
-        (cm, "periodic-cell-model", "1.4.0"),
-        (sp, "periodic-structure-panel", "1.4.0"),
-        (__import__("periodic_shared.elements", fromlist=["x"]), "periodic-elements", "1.4.0"),
+        (cm, "periodic-cell-model", "1.4.1"),
+        (sp, "periodic-structure-panel", "1.4.1"),
+        (__import__("periodic_shared.elements", fromlist=["x"]), "periodic-elements", "1.4.1"),
     ],
 )
 def test_shared_module_identity(module, name, version):
@@ -948,3 +948,16 @@ def test_find_cif_viewer_widget_prefers_the_public_api():
 def test_find_cif_viewer_widget_api_without_a_structure_is_none():
     main_window = types.SimpleNamespace(moleditpy_cif_viewer=_CifViewerApi(None))
     assert sp.find_cif_viewer_widget(main_window) is None
+
+
+@pytest.mark.parametrize("version", [None, "1", 1.0, True, object()])
+def test_find_cif_viewer_widget_ignores_a_non_integer_api_version(version):
+    panel = types.SimpleNamespace(structure=_viewer_structure())
+    api = types.SimpleNamespace(api_version=version, structure=lambda: None)
+    main_window = types.SimpleNamespace(
+        moleditpy_cif_viewer=api,
+        plugin_manager=types.SimpleNamespace(
+            plugin_windows={"CIF Viewer": {"cif_viewer_panel": panel}}
+        ),
+    )
+    assert sp.find_cif_viewer_widget(main_window) is panel
