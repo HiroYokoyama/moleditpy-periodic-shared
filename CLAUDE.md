@@ -52,7 +52,8 @@ git push origin main
 6. Roll the release out to the dependent plugins. A plugin advances its pin
    when it next takes an update — plugins may legitimately lag a shared
    release, and the Gaussian input generator usually leads. When a plugin
-   takes the pin, bump its version (a pin-only update is a patch bump), run
+   takes the pin, bump its version (a pin-only update is a patch bump; a minor
+   bump when the update adds a feature to the plugin), run
    its tests, commit with an attribution trailer naming the model used,
    push main, wait for CI, then push its `v<version>` tag. Update the local
    plugin registry using its scripts or automated workflow, never by hand.
