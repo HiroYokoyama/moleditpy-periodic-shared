@@ -14,9 +14,10 @@ commit of this repository. At test and build time, `scripts/materialize_shared.p
 inside each plugin copies the submodule's files into the package directory; which
 files a plugin takes is declared in its own `scripts/materialize-config.json`.
 
-Nine plugin repositories vendor the modules: the Gaussian Input Generator Pro
+Ten plugin repositories vendor the modules: the Gaussian Input Generator Pro
 and the VASP, Quantum ESPRESSO and CP2K input generators take all four files and
-build on the structure panel; the Slab Builder and the MD System Builder take
+build on the structure panel; the Slab Builder, the MD System Builder and the
+Quantum ESPRESSO Result Analyzer (cell box and supercell) take
 `cell_model.py`, `elements.py` and `cell_preview.py`; the LAMMPS input generator
 takes only `cell_model.py` and `elements.py`; the GROMACS and OpenMM generators
 vendor all four but call only the panel's CIF Viewer lookup.
@@ -65,8 +66,8 @@ listed in each plugin's `.gitignore` and are overwritten on every
 
 | File | `SHARED_MODULE_NAME` | Vendored into |
 |---|---|---|
-| `cell_model.py` | `periodic-cell-model` | all nine plugins |
-| `elements.py` | `periodic-elements` | all nine plugins |
+| `cell_model.py` | `periodic-cell-model` | all ten plugins |
+| `elements.py` | `periodic-elements` | all ten plugins |
 | `cell_preview.py` | `periodic-cell-preview` | all but the LAMMPS generator |
 | `structure_panel.py` | `periodic-structure-panel` | the four input generators that build on it; also vendored by the GROMACS and OpenMM generators, which call only `find_cif_viewer_widget` |
 
@@ -75,8 +76,8 @@ those two always travel together. `cell_preview` imports RDKit and drives the
 host's PyVista plotter, and `structure_panel` imports PySide6 — all inside
 functions where possible, so a plugin's declared dependencies stay honest.
 
-The Slab Builder and the MD System Builder have their own dialogs and do not
-use `structure_panel.py`; their `materialize-config.json` lists only the first
+The Slab Builder, the MD System Builder and the Quantum ESPRESSO Result
+Analyzer have their own dialogs and do not use `structure_panel.py`; their `materialize-config.json` lists only the first
 three files.
 
 ## Testing
