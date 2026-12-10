@@ -5,8 +5,8 @@ have in common:
 
 | Module | `SHARED_MODULE_NAME` | Used by |
 |---|---|---|
-| `cell_model.py` | `periodic-cell-model` | all nine plugins |
-| `elements.py` | `periodic-elements` | all nine plugins |
+| `cell_model.py` | `periodic-cell-model` | all ten plugins |
+| `elements.py` | `periodic-elements` | all ten plugins |
 | `cell_preview.py` | `periodic-cell-preview` | all but the LAMMPS generator |
 | `structure_panel.py` | `periodic-structure-panel` | the Gaussian, VASP, Quantum ESPRESSO and CP2K generators |
 
@@ -16,8 +16,9 @@ The plugins:
 [Quantum ESPRESSO](https://github.com/HiroYokoyama/moleditpy_quantum_espresso_input_generator) ·
 [CP2K](https://github.com/HiroYokoyama/moleditpy_cp2k_input_generator)
 build their structure source on the panel.
-[Slab Builder](https://github.com/HiroYokoyama/moleditpy_slab_builder) and
+[Slab Builder](https://github.com/HiroYokoyama/moleditpy_slab_builder),
 [MD System Builder](https://github.com/HiroYokoyama/moleditpy_md_system_builder)
+and the [Quantum ESPRESSO Result Analyzer](https://github.com/HiroYokoyama/moleditpy_quantum_espresso_result_analyzer)
 take the cell model, the elements and the preview without the panel; the
 [LAMMPS](https://github.com/HiroYokoyama/moleditpy_lammps_input_generator)
 generator takes only the cell model and the elements. The
