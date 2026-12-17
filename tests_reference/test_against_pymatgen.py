@@ -32,12 +32,15 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 pytest.importorskip("pymatgen.core")
 pytest.importorskip("spglib")
 
-from pymatgen.analysis.structure_matcher import FrameworkComparator, StructureMatcher  # noqa: E402
-from pymatgen.core import Lattice, Structure  # noqa: E402
-from pymatgen.io.cif import CifParser, CifWriter  # noqa: E402
-from pymatgen.symmetry.analyzer import SpacegroupAnalyzer  # noqa: E402
+from pymatgen.analysis.structure_matcher import (
+    FrameworkComparator,
+    StructureMatcher,
+)
+from pymatgen.core import Lattice, Structure
+from pymatgen.io.cif import CifParser, CifWriter
+from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 
-from periodic_shared import cell_model as cm  # noqa: E402
+from periodic_shared import cell_model as cm
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 CIF_DIR = os.environ.get("PYMATGEN_CIF_DIR") or os.path.join(
@@ -45,7 +48,7 @@ CIF_DIR = os.environ.get("PYMATGEN_CIF_DIR") or os.path.join(
 )
 CIFS = sorted(glob.glob(os.path.join(CIF_DIR, "*.cif")))
 
-MATCH = dict(ltol=0.02, stol=0.05, angle_tol=0.5, scale=False, attempt_supercell=False)
+MATCH = {"ltol": 0.02, "stol": 0.05, "angle_tol": 0.5, "scale": False, "attempt_supercell": False}
 
 #: Files where pymatgen is not the reference, and why.
 NOT_COMPARABLE = {
@@ -151,7 +154,7 @@ def _crystals(number, tries=12, wanted=2):
         lattice = _lattice(rng, number)
         try:
             structure = Structure.from_spacegroup(number, lattice, species, coords, tol=0.01)
-        except Exception:
+        except ValueError:  # coordinates that break the group's site multiplicity
             continue
         if not 2 <= len(structure) <= 200:
             continue
@@ -161,7 +164,7 @@ def _crystals(number, tries=12, wanted=2):
             continue
         try:
             text = str(CifWriter(structure, symprec=0.01))
-        except Exception:
+        except ValueError:  # spglib could not settle the symmetry
             continue
         found.append((structure, text))
         if len(found) == wanted:
