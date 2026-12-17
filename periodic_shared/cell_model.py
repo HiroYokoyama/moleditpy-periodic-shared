@@ -16,7 +16,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-model"
-SHARED_MODULE_VERSION = "1.4.1"
+SHARED_MODULE_VERSION = "1.5.0"
 
 from dataclasses import dataclass, replace
 from collections import Counter
@@ -305,7 +305,12 @@ def normalize_element(value: str) -> str:
     element falls back to its first letter, so a water oxygen labelled ``OW1``
     reads as O rather than as the non-existent element "Ow".
     """
-    match = re.match(r"([A-Za-z]{1,2})", str(value).strip())
+    text = str(value).strip()
+    # Water written as one site ("Wat", "WAT1") is its oxygen; the two-letter
+    # fallback below would otherwise read it as tungsten.
+    if re.match(r"(?i)wat(?![a-z])", text):
+        return "O"
+    match = re.match(r"([A-Za-z]{1,2})", text)
     if not match:
         return "X"
     raw = match.group(1)
@@ -452,6 +457,11 @@ def read_cif_tokens(text: str):
                     if len(row_values) == width:
                         rows.append(dict(zip(headers, row_values)))
             loops.append((headers, rows))
+            if len(rows) == 1:
+                # A loop_ around single-valued tags (written in error by some
+                # programs) still carries their values.
+                for key, value in rows[0].items():
+                    tags.setdefault(key, value)
             continue
         if line.startswith("_"):
             tokens = _split_cif_line(line)
@@ -520,30 +530,42 @@ def _structure_block(text: str) -> str:
     return text
 
 
+def _coordinate(value: str) -> float:
+    """A site coordinate; ICSD exports write 0 as "." (and 1.0 as "1.")."""
+    if str(value).strip().strip("'\"") == ".":
+        return 0.0
+    return parse_cif_number(value)
+
+
 def _atoms_from_loop(rows, lattice: np.ndarray) -> List[CellAtom]:
     atoms: List[CellAtom] = []
+    unknown: List[str] = []
     for row in rows:
         label = row.get("_atom_site.label") or row.get("_atom_site.id") or "Atom"
         element = normalize_element(
             row.get("_atom_site.type_symbol") or row.get("_atom_site.label") or label
         )
 
-        # A row whose coordinates are '?' or '.' is skipped; aborting the whole
-        # file over one unreadable site loses every good one with it.
+        # A coordinate of "." is 0 in an ICSD export, where trailing zeros
+        # are dropped. Dropping those rows silently lost every atom at the
+        # origin or on a mirror plane (KMnF3 read as a lone K). A site with no
+        # coordinates ("?") stops the read instead: leaving it out would write
+        # a different crystal without a word.
         try:
             if all(key in row for key in _FRACT_KEYS):
                 fract = np.array(
-                    [parse_cif_number(row[key]) for key in _FRACT_KEYS], dtype=float
+                    [_coordinate(row[key]) for key in _FRACT_KEYS], dtype=float
                 )
                 cart = fractional_to_cartesian(fract, lattice)
             elif all(key in row for key in _CART_KEYS):
                 cart = np.array(
-                    [parse_cif_number(row[key]) for key in _CART_KEYS], dtype=float
+                    [_coordinate(row[key]) for key in _CART_KEYS], dtype=float
                 )
                 fract = cartesian_to_fractional(cart, lattice)
             else:
                 continue
         except ValueError:
+            unknown.append(str(label))
             continue
 
         occupancy = None
@@ -554,6 +576,11 @@ def _atoms_from_loop(rows, lattice: np.ndarray) -> List[CellAtom]:
                 occupancy = None
 
         atoms.append(CellAtom(str(label), element, fract, cart, occupancy))
+    if unknown:
+        raise ValueError(
+            "CIF site(s) without readable coordinates: " + ", ".join(unknown)
+            + ". Leaving them out would change the crystal; fix or remove them in the file."
+        )
     return atoms
 
 
@@ -1278,8 +1305,25 @@ def translation_symmetries(
         if any(np.allclose(shift, previous, atol=1e-4) for previous in found):
             continue
         if maps_onto_itself(shift):
-            found.append(shift)
+            found.append(_snap_fraction(shift))
     return found
+
+
+def _snap_fraction(shift: np.ndarray, tolerance: float = 1e-3) -> np.ndarray:
+    """A lattice translation with each component put on the nearest n/12 or n/24.
+
+    Centring vectors are such fractions; a CIF that rounds coordinates (2/3
+    written as 0.666667) gives a cell volume that misses an exact divisor of
+    the original by a few parts per million, and the reduction was refused.
+    """
+    snapped = np.array(shift, dtype=float)
+    for index, value in enumerate(snapped):
+        for denominator in (12, 24):
+            nearest = round(value * denominator) / denominator
+            if abs(nearest - value) < tolerance:
+                snapped[index] = nearest % 1.0
+                break
+    return snapped
 
 
 def primitive_transformation(cell: Cell, tolerance: float = 0.1) -> Optional[np.ndarray]:
@@ -1319,6 +1363,11 @@ def primitive_transformation(cell: Cell, tolerance: float = 0.1) -> Optional[np.
                 best, best_volume = matrix, volume
 
     if best is None:
+        # A near-translation (an atom 0.05 A off a centring position) passes
+        # the tolerance beside the true ones, and the set no longer forms a
+        # lattice. The true centring is exact, so look again more strictly.
+        if tolerance > 0.011:
+            return primitive_transformation(cell, tolerance=0.01)
         return None
     if np.linalg.det(best) < 0:
         best = best[[1, 0, 2]]

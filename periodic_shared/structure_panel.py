@@ -28,7 +28,7 @@ from html import escape
 from types import SimpleNamespace
 
 SHARED_MODULE_NAME = "periodic-structure-panel"
-SHARED_MODULE_VERSION = "1.4.1"
+SHARED_MODULE_VERSION = "1.5.0"
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (

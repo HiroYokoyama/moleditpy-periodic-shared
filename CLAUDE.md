@@ -26,13 +26,13 @@ vendor all four but call only the panel's CIF Viewer lookup.
 
 1. Edit the module in `periodic_shared/` and its test in `tests/`.
 2. `python -m pytest tests/ -v` — everything here must stay green and near 100%.
-3. Use one repository version (currently **1.4.1**). Keep `VERSION`,
+3. Use one repository version (currently **1.5.0**). Keep `VERSION`,
    `periodic_shared.__version__`, and every file's `SHARED_MODULE_VERSION`
    identical, including modules whose implementation did not change.
 4. Commit under the repository's configured git identity, with an attribution
    trailer (see "Commit attribution" below). Push main, and wait for CI to pass.
    Then push an annotated tag for the version, e.g.
-   `git tag -a v1.4.1 -m "Periodic Shared 1.4.1"`. Pushing the tag runs the
+   `git tag -a v1.5.0 -m "Periodic Shared 1.5.0"`. Pushing the tag runs the
    release workflow, which verifies the version and publishes
    `periodic-shared-v<version>.zip` as a GitHub release. The release contains
    all shared modules together; do not create per-module tags.
@@ -85,6 +85,17 @@ three files.
 ```bash
 python -m pytest tests/ -v
 python -m pytest tests/ --cov=periodic_shared --cov-report=term-missing
+```
+
+`tests_reference/` checks the CIF reader and the primitive reduction against
+pymatgen and spglib: pymatgen's test CIFs plus a crystal in each of the 230
+space groups. CI runs it as the `reference` job, fetching the CIFs from a pinned
+commit of `HiroYokoyama/pymatgen-core`; never commit those CIFs. Locally it
+skips without pymatgen, and finds the CIFs through `PYMATGEN_CIF_DIR` or a
+sibling `pymatgen-core` checkout:
+
+```bash
+python -m pytest tests_reference/ -p no:warnings
 ```
 
 Real PySide6 and RDKit, offscreen via `QT_QPA_PLATFORM`. RDKit-dependent tests use

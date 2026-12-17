@@ -12,6 +12,47 @@ that plugin advances its pin to the new version.
 Bugs that produced wrong results without any visible error are marked
 **Wrong results**, with the versions they affected and what to redo.
 
+## 1.5.0 — 2026-12-18
+
+### Wrong results
+
+These changed the crystal read from a CIF without any error. Affects every
+earlier version; reread the CIF and regenerate any input written from one of
+these files.
+
+- **ICSD "." coordinates.** ICSD exports write 0 as `.` (`F1 F1- 3 d .5 . .`).
+  Those sites were dropped as unreadable, so every atom at the origin or on a
+  coordinate plane vanished: KMnF3 read as a lone K. A `.` coordinate is now
+  0.
+- **Water labels.** A site labelled `Wat` (water written as one site, as in
+  some mineral CIFs) was read as tungsten through the two-letter fallback. It
+  is now oxygen.
+
+### Changed
+
+- A site whose coordinates cannot be read (`?`) now stops the read with the
+  site's label instead of being skipped. Leaving it out wrote a different
+  crystal with no warning.
+
+### Fixed
+
+- A cell tag wrapped in a one-row `loop_` (as some programs write
+  `_cell_angle_alpha`) is read instead of being reported missing.
+- Primitive reduction of a rhombohedral cell whose CIF rounds 2/3 to
+  0.666667: the centring translations are snapped to n/12 or n/24, so the
+  cell volume divides exactly and the reduction is no longer refused.
+- Primitive reduction when an atom lies about 0.05 A from a centring
+  position: that near-translation passed the 0.1 A tolerance beside the real
+  ones, the set formed no lattice, and the cell was left unreduced. The search
+  now repeats at 0.01 A.
+
+### Tests
+
+- `tests_reference/` compares the CIF reader and the primitive reduction with
+  pymatgen and spglib: pymatgen's 58 test CIFs, fetched in CI from a pinned
+  commit rather than committed, and a generated crystal in each of the 230
+  space groups. It runs as its own CI job and skips locally without pymatgen.
+
 ## 1.4.1 — 2026-12-09
 
 - The CIF Viewer lookup accepts only an integer `api_version`. A main window
