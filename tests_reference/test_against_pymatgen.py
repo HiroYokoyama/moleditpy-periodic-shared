@@ -48,7 +48,13 @@ CIF_DIR = os.environ.get("PYMATGEN_CIF_DIR") or os.path.join(
 )
 CIFS = sorted(glob.glob(os.path.join(CIF_DIR, "*.cif")))
 
-MATCH = {"ltol": 0.02, "stol": 0.05, "angle_tol": 0.5, "scale": False, "attempt_supercell": False}
+MATCH = {
+    "ltol": 0.02,
+    "stol": 0.05,
+    "angle_tol": 0.5,
+    "scale": False,
+    "attempt_supercell": False,
+}
 
 #: Files where pymatgen is not the reference, and why.
 NOT_COMPARABLE = {
@@ -92,7 +98,9 @@ def parse_reference(path):
         return CifParser(path).parse_structures(primitive=False)[0]
 
 
-@pytest.mark.skipif(not CIFS, reason="pymatgen test CIFs not found (set PYMATGEN_CIF_DIR)")
+@pytest.mark.skipif(
+    not CIFS, reason="pymatgen test CIFs not found (set PYMATGEN_CIF_DIR)"
+)
 @pytest.mark.parametrize("path", CIFS, ids=os.path.basename)
 def test_real_cif(path):
     name = os.path.basename(path)
@@ -103,7 +111,9 @@ def test_real_cif(path):
         return
     reference = parse_reference(path)
     if name == "PF_sd_1002871.cif":
-        matcher = StructureMatcher(primitive_cell=False, comparator=FrameworkComparator(), **MATCH)
+        matcher = StructureMatcher(
+            primitive_cell=False, comparator=FrameworkComparator(), **MATCH
+        )
         assert len(cell.atoms) == len(reference)
         assert matcher.fit(to_pymatgen(cell), reference)
         return
@@ -114,7 +124,8 @@ def test_real_cif(path):
         # element at all); it must be flagged, never silent.
         warnings_given = cm.structure_warnings(cell)
         assert any(
-            "partially occupied" in w or "Not chemical elements" in w for w in warnings_given
+            "partially occupied" in w or "Not chemical elements" in w
+            for w in warnings_given
         ), warnings_given
         return
 
@@ -131,7 +142,12 @@ def _lattice(rng, number):
     a, b, c = 5 + rng.random(), 6 + rng.random(), 7 + rng.random()
     if number <= 2:
         return Lattice.from_parameters(
-            a, b, c, 80 + 5 * rng.random(), 95 + 5 * rng.random(), 100 + 5 * rng.random()
+            a,
+            b,
+            c,
+            80 + 5 * rng.random(),
+            95 + 5 * rng.random(),
+            100 + 5 * rng.random(),
         )
     if number <= 15:
         return Lattice.from_parameters(a, b, c, 90, 100 + 10 * rng.random(), 90)
@@ -144,8 +160,14 @@ def _lattice(rng, number):
     return Lattice.cubic(a + 2)
 
 
-def _crystals(number, tries=12, wanted=2):
-    """Up to ``wanted`` physically sensible crystals in this space group."""
+def _crystals(number, tries=60, wanted=2):
+    """Up to ``wanted`` crystals whose symmetry is exactly this space group.
+
+    Random sites in a high-symmetry group land close to their images, so the
+    lattice is scaled up until no two atoms are nearer than 1.6 A rather than
+    the crystal being thrown away; and a crystal that spglib places in another
+    (higher) group is skipped, so each test really covers its own group.
+    """
     rng = random.Random(number)
     found = []
     for trial in range(tries):
@@ -153,28 +175,46 @@ def _crystals(number, tries=12, wanted=2):
         coords = [[rng.random(), rng.random(), rng.random()] for _ in species]
         lattice = _lattice(rng, number)
         try:
-            structure = Structure.from_spacegroup(number, lattice, species, coords, tol=0.01)
+            structure = Structure.from_spacegroup(
+                number, lattice, species, coords, tol=0.01
+            )
         except ValueError:  # coordinates that break the group's site multiplicity
             continue
-        if not 2 <= len(structure) <= 200:
+        if not 2 <= len(structure) <= 380:
             continue
         distances = structure.distance_matrix
         np.fill_diagonal(distances, 99.0)
-        if distances.min() < 1.2:  # overlapping sites make no crystal
+        nearest = float(distances.min())
+        if nearest < 0.05:
             continue
+        if nearest < 1.6:
+            structure.scale_lattice(structure.volume * (1.6 / nearest) ** 3)
         try:
+            if (
+                SpacegroupAnalyzer(structure, symprec=0.01).get_space_group_number()
+                != number
+            ):
+                continue
             text = str(CifWriter(structure, symprec=0.01))
         except ValueError:  # spglib could not settle the symmetry
             continue
-        found.append((structure, text))
+        found.append(text)
         if len(found) == wanted:
             break
     return found
 
 
+def test_every_space_group_is_generated():
+    """The per-group tests below pass vacuously for a group with no crystal."""
+    missing = [number for number in range(1, 231) if not _crystals(number, wanted=1)]
+    assert not missing, missing
+
+
 @pytest.mark.parametrize("number", range(1, 231))
 def test_space_group(number):
-    for _, text in _crystals(number):
+    crystals = _crystals(number)
+    assert crystals, f"no crystal generated in space group {number}"
+    for text in crystals:
         # The writer may settle on a higher-symmetry cell than the one it was
         # given, so the reference is pymatgen's own reading of the same text.
         with warnings.catch_warnings():
