@@ -91,7 +91,7 @@ update the pinned version in the test, and commit the submodule pointer.
 
 ## Version and release workflow
 
-All shared modules use one repository version (currently **1.4.1**).
+All shared modules use one repository version (currently **1.5.0**).
 Keep `VERSION`, `periodic_shared.__version__`, and every
 `SHARED_MODULE_VERSION` identical. Releases use annotated `v<version>` tags;
 pushing one runs the release workflow, which publishes

@@ -721,11 +721,82 @@ def test_parse_cif_records_the_operation_count():
     assert cm.parse_cif(CUBIC_CIF).symmetry_operations == 2
 
 
-def test_parse_cif_skips_a_row_with_unreadable_coordinates():
-    """One '?' site must not take the whole file down with it."""
+def test_parse_cif_stops_on_a_site_without_coordinates():
+    """Leaving a '?' site out would write a different crystal without a word."""
     text = CUBIC_CIF.replace("Fe1 Fe 0.0 0.0 0.0", "Fe1 Fe 0.0 0.0 0.0\nO1 O ? ? ?")
-    cell = cm.parse_cif(text)
-    assert [atom.element for atom in cell.atoms] == ["Fe", "Fe"]
+    with pytest.raises(ValueError, match="O1"):
+        cm.parse_cif(text)
+
+
+ICSD_KMNF3 = """data_59959-ICSD
+_cell_length_a 4.1869(5)
+_cell_length_b 4.1869(5)
+_cell_length_c 4.1869(5)
+_cell_angle_alpha 90.
+_cell_angle_beta 90.
+_cell_angle_gamma 90.
+_symmetry_space_group_name_H-M 'P m -3 m'
+loop_
+_symmetry_equiv_pos_site_id
+_symmetry_equiv_pos_as_xyz
+1 'x, y, z'
+2 'z, x, y'
+3 'y, z, x'
+loop_
+_atom_site_label
+_atom_site_type_symbol
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+F1 F1- .5 . . 1.
+K1 K1+ .5 .5 .5 1.
+Mn1 Mn2+ . . . 1.
+"""
+
+
+def test_an_icsd_dot_coordinate_is_zero():
+    """ICSD writes 0 as '.'; those sites were dropped and KMnF3 read as a lone K."""
+    cell = cm.parse_cif(ICSD_KMNF3)
+    assert sorted(atom.element for atom in cell.atoms) == ["F", "F", "F", "K", "Mn"]
+    mn = next(atom for atom in cell.atoms if atom.element == "Mn")
+    assert np.allclose(mn.fract, [0.0, 0.0, 0.0])
+    assert sorted(tuple(atom.fract) for atom in cell.atoms if atom.element == "F") == [
+        (0.0, 0.0, 0.5), (0.0, 0.5, 0.0), (0.5, 0.0, 0.0)
+    ]
+
+
+def test_a_water_site_label_is_oxygen_not_tungsten():
+    assert cm.normalize_element("Wat") == "O"
+    assert cm.normalize_element("WAT1") == "O"
+    assert cm.normalize_element("W1") == "W"
+    assert cm.normalize_element("Wa") == "W"
+
+
+def test_a_cell_tag_wrapped_in_a_stray_loop_is_read():
+    text = CUBIC_CIF.replace("_cell_angle_alpha 90", "loop_\n_cell_angle_alpha\n90")
+    assert cm.parse_cif(text).angles[0] == pytest.approx(90.0)
+
+
+def test_a_rhombohedral_cell_with_rounded_coordinates_reduces():
+    """2/3 written as 0.666667 left the cell volume a few ppm off one third."""
+    lattice = cm.cell_vectors((2.86, 2.86, 17.1), (90.0, 90.0, 120.0))
+    base = [("Cu", (0.0, 0.0, 0.0)), ("Al", (0.0, 0.0, 0.5)),
+            ("O", (0.0, 0.0, 0.109999)), ("O", (0.0, 0.0, 0.890001))]
+    centring = [(0.0, 0.0, 0.0), (0.666667, 0.333333, 0.333333), (0.333333, 0.666667, 0.666667)]
+    atoms = []
+    for element, f in base:
+        for t in centring:
+            fract = cm.wrap_fractional(np.add(f, t))
+            atoms.append(cm.CellAtom(element, element, fract,
+                                     cm.fractional_to_cartesian(fract, lattice), 1.0))
+    lengths, angles = cm.lattice_parameters(lattice)
+    cell = cm.Cell("r", lengths, angles, lattice, tuple(atoms))
+    primitive = cm.primitive_cell(cell)
+    assert len(primitive.atoms) == 4
+    assert abs(np.linalg.det(primitive.lattice)) == pytest.approx(
+        abs(np.linalg.det(lattice)) / 3, rel=1e-5
+    )
 
 
 def test_parse_cif_wraps_positions_even_without_expansion():
@@ -1209,3 +1280,53 @@ def test_cell_from_property_refuses_other_record_versions(version):
     mol = _mol_with_record(["Fe"], [[0.0, 0.0, 0.0]], json.dumps(record))
     assert cm.cell_from_property(mol) is None
     assert cm.molecule_cell_from_property(mol) is None
+
+
+CMMM_NEAR_TRANSLATION = """data_Si
+_symmetry_space_group_name_H-M   Cmmm
+_cell_length_a   6.51180813
+_cell_length_b   7.29790136
+_cell_length_c   2.86831444
+_cell_angle_alpha   90.0
+_cell_angle_beta   90.0
+_cell_angle_gamma   90.0
+loop_
+ _symmetry_equiv_pos_site_id
+ _symmetry_equiv_pos_as_xyz
+  1  'x, y, z'
+  2  '-x, -y, -z'
+  3  '-x, -y, z'
+  4  'x, y, -z'
+  5  'x, -y, -z'
+  6  '-x, y, z'
+  7  '-x, y, -z'
+  8  'x, -y, z'
+  9  'x+1/2, y+1/2, z'
+  10  '-x+1/2, -y+1/2, -z'
+  11  '-x+1/2, -y+1/2, z'
+  12  'x+1/2, y+1/2, -z'
+  13  'x+1/2, -y+1/2, -z'
+  14  '-x+1/2, y+1/2, z'
+  15  '-x+1/2, y+1/2, -z'
+  16  'x+1/2, -y+1/2, z'
+loop_
+ _atom_site_type_symbol
+ _atom_site_label
+ _atom_site_fract_x
+ _atom_site_fract_y
+ _atom_site_fract_z
+  Si  Si0  0.14770933  0.24658960  0.50000000
+"""
+
+
+def test_a_near_translation_does_not_block_the_true_centring():
+    """y = 0.2466 puts a pseudo-translation 0.05 A from (0, 1/2, 0); taken
+    together with the real C centring the set formed no lattice and the cell
+    was left unreduced."""
+    cell = cm.parse_cif(CMMM_NEAR_TRANSLATION)
+    assert len(cell.atoms) == 8
+    primitive = cm.primitive_cell(cell)
+    assert len(primitive.atoms) == 4
+    assert abs(np.linalg.det(primitive.lattice)) == pytest.approx(
+        abs(np.linalg.det(cell.lattice)) / 2
+    )

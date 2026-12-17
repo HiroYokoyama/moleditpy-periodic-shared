@@ -34,6 +34,36 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest tests/ -v --cov=periodic_shared --cov-report=term-missing
 
+  reference:
+    # The CIF reader and primitive reduction against pymatgen and spglib.
+    # pymatgen's test CIFs come from a pinned commit at run time; they are not
+    # committed here, as several originate in licensed databases.
+    runs-on: ubuntu-latest
+    env:
+      PYMATGEN_CORE_COMMIT: 1cdca1215e01707ad42aa2dc118667ff93f3b4b4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest numpy "pymatgen==2026.5.4" "spglib==2.7.0"
+      - name: Fetch the pymatgen test CIFs
+        run: |
+          git init -q ../pymatgen-core
+          cd ../pymatgen-core
+          git remote add origin https://github.com/HiroYokoyama/pymatgen-core.git
+          git sparse-checkout set --no-cone /test-files/cif/
+          git fetch -q --depth 1 --filter=blob:none origin "$PYMATGEN_CORE_COMMIT"
+          git checkout -q FETCH_HEAD
+          ls test-files/cif/*.cif | wc -l
+      - name: Compare with pymatgen
+        env:
+          PYMATGEN_CIF_DIR: ${{ github.workspace }}/../pymatgen-core/test-files/cif
+        run: python -m pytest tests_reference/ -v -p no:warnings
+
   vendored-copies:
     # The plugins are the consumers, so their copies are checked from here.
     runs-on: ubuntu-latest
