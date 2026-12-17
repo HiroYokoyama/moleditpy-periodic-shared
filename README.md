@@ -161,7 +161,7 @@ Rules for version 1:
 `cell_model.cell_from_property` is the reference reader. `CELL_RECORD_VERSION`
 holds the version it reads, and `cell_record_version_ok` performs the version check.
 
-## Licence
+## License
 
 LGPL-3.0-or-later, matching the plugins.
 
