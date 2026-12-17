@@ -5,8 +5,8 @@ have in common:
 
 | Module | `SHARED_MODULE_NAME` | Used by |
 |---|---|---|
-| `cell_model.py` | `periodic-cell-model` | all ten plugins |
-| `elements.py` | `periodic-elements` | all ten plugins |
+| `cell_model.py` | `periodic-cell-model` | all eleven plugins |
+| `elements.py` | `periodic-elements` | all eleven plugins |
 | `cell_preview.py` | `periodic-cell-preview` | all but the LAMMPS generator |
 | `structure_panel.py` | `periodic-structure-panel` | the Gaussian, VASP, Quantum ESPRESSO and CP2K generators |
 
@@ -18,7 +18,8 @@ The plugins:
 build their structure source on the panel.
 [Slab Builder](https://github.com/HiroYokoyama/moleditpy_slab_builder),
 [MD System Builder](https://github.com/HiroYokoyama/moleditpy_md_system_builder)
-and the [Quantum ESPRESSO Result Analyzer](https://github.com/HiroYokoyama/moleditpy_quantum_espresso_result_analyzer)
+the [Quantum ESPRESSO Result Analyzer](https://github.com/HiroYokoyama/moleditpy_quantum_espresso_result_analyzer)
+and the [VASP Result Analyzer](https://github.com/HiroYokoyama/moleditpy_vasp_result_analyzer)
 take the cell model, the elements and the preview without the panel; the
 [LAMMPS](https://github.com/HiroYokoyama/moleditpy_lammps_input_generator)
 generator takes only the cell model and the elements. The
@@ -35,6 +36,58 @@ directory. It cannot import from another plugin, so **every plugin carries
 byte-identical copies** of the modules it takes. This repository is where they
 are edited and tested; the copies are written by each plugin's materialize
 script and verified against the plugin's pinned submodule.
+
+## Using it in a plugin
+
+A plugin takes the modules as a pinned submodule and copies the files it
+needs into its own package before testing and packaging. The VASP and
+Quantum ESPRESSO result analyzers are short examples of the whole setup.
+
+1. Add the submodule at the release you want, under the name the scripts
+   expect:
+
+   ```bash
+   git submodule add https://github.com/HiroYokoyama/moleditpy-periodic-shared.git _periodic_shared
+   git -C _periodic_shared checkout v<version>
+   ```
+
+2. List the files the plugin takes in `scripts/materialize-config.json`.
+   `cell_model.py` and `elements.py` always go together; add
+   `cell_preview.py` for the 3D cell box and `structure_panel.py` for the
+   structure source panel:
+
+   ```json
+   {
+     "package": "my_plugin",
+     "files": ["cell_model.py", "elements.py", "cell_preview.py"]
+   }
+   ```
+
+3. Copy `scripts/materialize_shared.py` from
+   [moleditpy-common-tools](https://github.com/HiroYokoyama/moleditpy-common-tools)
+   (with its entry in `scripts/common-tools.lock.json`; never edit the copy),
+   then run it:
+
+   ```bash
+   git submodule update --init
+   python scripts/materialize_shared.py
+   ```
+
+4. Do not commit the copies: list them in `.gitignore`, and in
+   `.coveragerc`'s `omit` so coverage measures only the plugin's own code.
+5. Import them as modules of the plugin's own package
+   (`from .cell_model import ...`).
+6. In CI and in the release workflow, check out with
+   `submodules: recursive` and run `python3 scripts/materialize_shared.py`
+   before the tests and before packaging, so the ZIP carries the copies.
+7. Add `tests/test_shared_materialized.py`. It fails with a clear message when
+   a copy is missing, and compares each copy byte for byte with the pinned
+   submodule and its `VERSION`. The result analyzers' versions can be copied
+   as they are, with the package name, file list and pinned version changed.
+
+To take a later release, advance the submodule
+(`git -C _periodic_shared checkout v<version>`), run the materialize script,
+update the pinned version in the test, and commit the submodule pointer.
 
 ## Version and release workflow
 
