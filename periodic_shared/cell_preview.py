@@ -46,9 +46,11 @@ PREVIEW_MOLECULE_PROP = "_moleditpy_periodic_preview"
 #: properties into undo states and project files.
 PREVIEW_SOURCE_PROP = "_moleditpy_periodic_source"
 
-#: The ``moleditpy_cell`` record the molecule had before a typed-in cell took
-#: its place on the preview, or "" when it had none.
-PREVIEW_RECORD_PROP = "_moleditpy_periodic_record"
+#: The atoms such a preview was drawn with, to tell whether they were changed
+#: before another dialog reads it: element symbols, "|", base64 of float32 x, y, z.
+PREVIEW_DRAWN_PROP = "_moleditpy_periodic_drawn"
+
+_PRIVATE_PROPS = (PREVIEW_MOLECULE_PROP, PREVIEW_SOURCE_PROP, PREVIEW_DRAWN_PROP)
 
 
 def _mark_preview_molecule(molecule, mark: str = "1"):
@@ -59,21 +61,12 @@ def _mark_preview_molecule(molecule, mark: str = "1"):
     return molecule
 
 
-def clean_molecule_copy(molecule, restore_record: bool = False):
-    """A copy of ``molecule`` without the preview's private marks.
-
-    ``restore_record`` also takes back the cell record a typed-in cell replaced.
-    """
+def clean_molecule_copy(molecule):
+    """A copy of ``molecule`` without the preview's private marks."""
     from rdkit import Chem
 
     copy = Chem.Mol(molecule)
-    if restore_record and copy.HasProp(PREVIEW_RECORD_PROP):
-        record = copy.GetProp(PREVIEW_RECORD_PROP)
-        if record:
-            copy.SetProp(CELL_PROPERTY, record)
-        elif copy.HasProp(CELL_PROPERTY):
-            copy.ClearProp(CELL_PROPERTY)
-    for name in (PREVIEW_MOLECULE_PROP, PREVIEW_SOURCE_PROP, PREVIEW_RECORD_PROP):
+    for name in _PRIVATE_PROPS:
         if copy.HasProp(name):
             copy.ClearProp(name)
     return copy
@@ -115,6 +108,9 @@ def store_source_molecule(preview, source) -> bool:
         flags = int(options.AllProps) | int(getattr(options, "CoordsAsDouble", 0))
         data = clean_molecule_copy(source).ToBinary(flags)
         preview.SetProp(PREVIEW_SOURCE_PROP, base64.b64encode(data).decode("ascii"))
+        positions = conformer_positions(preview).astype("<f4").tobytes()
+        preview.SetProp(PREVIEW_DRAWN_PROP, _symbols_text(preview) + "|"
+                        + base64.b64encode(positions).decode("ascii"))
     except Exception as exc:
         logging.debug("Could not store the source molecule on the preview: %s", exc)
         return False
@@ -135,25 +131,50 @@ def stored_source_molecule(preview):
         return None
 
 
+def _symbols_text(molecule) -> str:
+    return " ".join(molecule.GetAtomWithIdx(index).GetSymbol()
+                    for index in range(molecule.GetNumAtoms()))
+
+
+def drawn_atoms_changed(preview, tolerance: float = 1e-3) -> bool:
+    """True when a preview with a stored source is no longer as it was drawn.
+
+    The stored molecule then is not what the user sees and worked on.
+    """
+    try:
+        if not preview.HasProp(PREVIEW_DRAWN_PROP):
+            return False
+        symbols, _, data = preview.GetProp(PREVIEW_DRAWN_PROP).partition("|")
+        if symbols != _symbols_text(preview):
+            return True
+        drawn = np.frombuffer(base64.b64decode(data), dtype="<f4").reshape(-1, 3)
+        moved = np.abs(conformer_positions(preview) - drawn)
+        return bool(moved.size and not moved.max() <= tolerance)
+    except Exception as exc:
+        logging.debug("Could not compare the preview with its drawing: %s", exc)
+        return False
+
+
 def _record_cell(molecule, cell, shift=None) -> None:
     """Note a periodic cell on its preview, so the next reader finds the real one.
 
-    A molecule boxed in vacuum gets no record: its padding must stay adjustable.
-    A record it already carried (one the generators do not use, such as a slab's)
-    moves with the atoms by ``shift``.
+    A molecule boxed in vacuum or placed in a typed-in cell gets no record: the
+    box is a setting of the generator, and the next one must offer its own.  A
+    record the molecule already carried stays, moved with the atoms by
+    ``shift``, unless the atoms are no longer that molecule (``shift`` is None).
     """
     try:
-        if cell.source == "manual":
-            molecule.SetProp(PREVIEW_RECORD_PROP, molecule.GetProp(CELL_PROPERTY)
-                             if molecule.HasProp(CELL_PROPERTY) else "")
-        if cell.source != "molecule":
+        if cell.source not in ("molecule", "manual"):
             molecule.SetProp(CELL_PROPERTY, json.dumps({
                 "version": CELL_RECORD_VERSION,
                 "lattice": [[float(value) for value in row] for row in cell.lattice],
                 "origin": [0.0, 0.0, 0.0],
                 "pbc": [True, True, True],
             }))
-        elif shift is not None:
+        elif shift is None:
+            if molecule.HasProp(CELL_PROPERTY):
+                molecule.ClearProp(CELL_PROPERTY)
+        elif np.any(shift):
             record = cell_from_property(molecule)
             if record is not None:
                 payload = json.loads(molecule.GetProp(CELL_PROPERTY))
@@ -343,7 +364,7 @@ def build_molecule(cell, bonds: Optional[Sequence] = None, template=None):
                         for atom in moved.GetAtoms():
                             if atom.HasProp("_original_atom_id"):
                                 atom.ClearProp("_original_atom_id")
-                for name in (PREVIEW_SOURCE_PROP, PREVIEW_RECORD_PROP):
+                for name in (PREVIEW_SOURCE_PROP, PREVIEW_DRAWN_PROP):
                     if moved.HasProp(name):
                         moved.ClearProp(name)
                 if not moved.GetNumConformers():

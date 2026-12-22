@@ -560,9 +560,22 @@ def _symop_values(tokens: List[str], headers: List[str]) -> List[str]:
     ):
         return tokens
     rest = tokens[before:]
-    if before == 0 and rest[0].isdigit():  # numbered rows under a single header
+    # Rows numbered (1, "1." or "(1)") although there is no column for it.
+    if before == 0 and re.fullmatch(r"\(?\d+[.):]*", rest[0]):
         rest = rest[1:]
     return tokens[:before] + [" ".join(rest)] if rest else tokens
+
+
+def _is_trailing_text(tokens: List[str]) -> bool:
+    """True for what an old editor, a mail or a web page left after the last row.
+
+    An end-of-file character, a ruler, ``EOF`` or a closing HTML tag holds
+    neither a digit nor an element symbol, as a truncated atom row does.
+    """
+    return not any(
+        re.search(r"\d", token) or token in ("?", ".") or token in _KNOWN_ELEMENTS
+        for token in tokens
+    )
 
 
 def read_cif_tokens(text: str):
@@ -613,6 +626,9 @@ def read_cif_tokens(text: str):
             if headers:
                 width = len(headers)
                 rest = len(values) % width
+                if rest and _is_trailing_text(values[-rest:]):
+                    values = values[:-rest]
+                    rest = 0
                 coordinates = any(key in headers for key in _FRACT_KEYS + _CART_KEYS)
                 if rest and (coordinates or any(key in headers for key in _ALL_SYMOP_KEYS)):
                     # Dropping the incomplete row would drop an atom or a
@@ -692,7 +708,12 @@ def _structure_block(text: str) -> str:
     if len(blocks) == 1:
         return text
     for block in blocks:
-        tags, loops, _ = read_cif_tokens(block)
+        try:
+            tags, loops, _ = read_cif_tokens(block)
+        except ValueError:
+            if re.search(r"(?im)^\s*_cell[._]length_a\b", block):
+                raise
+            continue  # a block without a cell is not the structure
         if "_cell_length_a" in tags and _find_atom_loop(loops):
             return block
     return text
@@ -717,6 +738,8 @@ def _atoms_from_loop(
         symbol = str(row.get("_atom_site.type_symbol") or "").strip()
         if symbol in ("?", "."):
             symbol = ""
+        if str(row.get("_atom_site.calc_flag") or "").lower() == "dum":
+            continue  # a ring centroid or the like; its coordinates mean nothing
         if _is_vacancy(symbol, str(label), formula_elements):
             vacancies += 1
             continue
@@ -811,7 +834,7 @@ def parse_cif(text: str, name: str = "CIF", expand: bool = True) -> Cell:
     space_group = symbol or _first_tag(tags, _HALL_KEYS) or magnetic_group
     if space_group is None:
         number = _first_tag(tags, _IT_NUMBER_KEYS)
-        if number is not None:
+        if number not in (None, "0"):  # 0 stands for "not known"
             space_group = "P 1" if _is_p1(number) else f"No. {number}"
     declared = any(
         name is not None and not _is_p1(name) for name in (space_group, magnetic_group)
