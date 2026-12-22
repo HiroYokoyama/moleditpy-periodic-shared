@@ -21,11 +21,14 @@ from __future__ import annotations
 SHARED_MODULE_NAME = "periodic-cell-preview"
 SHARED_MODULE_VERSION = "1.5.0"
 
+import base64
+import json
 import logging
 from typing import List, Optional, Sequence
 
 import numpy as np
 
+from .cell_model import CELL_PROPERTY, CELL_RECORD_VERSION, cell_from_property
 from .elements import bond_cutoff
 
 #: Actor names are namespaced so clearing never touches another plugin's overlay.
@@ -35,15 +38,180 @@ ACTOR_PREFIX = "periodic_cell_preview"
 #: molecule to the host as its current molecule, so a consumer building a
 #: cell from "the current molecule" must be able to tell a preview copy --
 #: possibly a supercell expansion -- from the user's real molecule.
+#: Its value names the panel that drew the preview, or "1" when nobody did.
 PREVIEW_MOLECULE_PROP = "_moleditpy_periodic_preview"
 
+#: The molecule a supercell or a reduced cell was made from, as base64 of
+#: RDKit's binary form.  A string property, because the host pickles private
+#: properties into undo states and project files.
+PREVIEW_SOURCE_PROP = "_moleditpy_periodic_source"
 
-def _mark_preview_molecule(molecule):
+#: The ``moleditpy_cell`` record the molecule had before a typed-in cell took
+#: its place on the preview, or "" when it had none.
+PREVIEW_RECORD_PROP = "_moleditpy_periodic_record"
+
+
+def _mark_preview_molecule(molecule, mark: str = "1"):
     try:
-        molecule.SetProp(PREVIEW_MOLECULE_PROP, "1")
+        molecule.SetProp(PREVIEW_MOLECULE_PROP, str(mark))
     except Exception as exc:  # pragma: no cover - host molecule guard
         logging.debug("Could not mark the preview molecule: %s", exc)
     return molecule
+
+
+def clean_molecule_copy(molecule, restore_record: bool = False):
+    """A copy of ``molecule`` without the preview's private marks.
+
+    ``restore_record`` also takes back the cell record a typed-in cell replaced.
+    """
+    from rdkit import Chem
+
+    copy = Chem.Mol(molecule)
+    if restore_record and copy.HasProp(PREVIEW_RECORD_PROP):
+        record = copy.GetProp(PREVIEW_RECORD_PROP)
+        if record:
+            copy.SetProp(CELL_PROPERTY, record)
+        elif copy.HasProp(CELL_PROPERTY):
+            copy.ClearProp(CELL_PROPERTY)
+    for name in (PREVIEW_MOLECULE_PROP, PREVIEW_SOURCE_PROP, PREVIEW_RECORD_PROP):
+        if copy.HasProp(name):
+            copy.ClearProp(name)
+    return copy
+
+
+def holds_whole_molecule(cell, molecule) -> bool:
+    """True when every atom of ``molecule`` is in the cell exactly once.
+
+    Ghost atoms, which a cell leaves out, do not count.  False for a supercell
+    and for a cell reduced to fewer atoms.
+    """
+    try:
+        indices = [atom.source_index for atom in cell.atoms]
+        return (None not in indices and len(set(indices)) == len(indices)
+                and len(indices) + int(cell.ghosts_dropped) == molecule.GetNumAtoms())
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def store_source_molecule(preview, source) -> bool:
+    """Keep the molecule a supercell or a reduced cell was made from on its preview.
+
+    A preview can carry two answers to "which structure is this?": the recorded
+    ``moleditpy_cell``, which describes the atoms as drawn, and the molecule
+    stored here.  The stored molecule wins (see
+    ``StructurePanel._source_molecule``).  The repeats and the reduction are
+    settings of the generator that applies them, so a generator reading the
+    drawn atoms would apply its own a second time.  The record is what every
+    other reader uses, and what a generator uses when nothing is stored: a
+    preview of a whole molecule, of a CIF, or of a slab.  A supercell of a CIF
+    therefore reaches the next generator as drawn.
+
+    False when RDKit cannot do it; the preview then works as it did without.
+    """
+    try:
+        from rdkit import Chem
+
+        options = Chem.PropertyPickleOptions
+        flags = int(options.AllProps) | int(getattr(options, "CoordsAsDouble", 0))
+        data = clean_molecule_copy(source).ToBinary(flags)
+        preview.SetProp(PREVIEW_SOURCE_PROP, base64.b64encode(data).decode("ascii"))
+    except Exception as exc:
+        logging.debug("Could not store the source molecule on the preview: %s", exc)
+        return False
+    return True
+
+
+def stored_source_molecule(preview):
+    """The molecule :func:`store_source_molecule` kept on a preview, or None."""
+    try:
+        if not preview.HasProp(PREVIEW_SOURCE_PROP):
+            return None
+        from rdkit import Chem
+
+        source = Chem.Mol(base64.b64decode(preview.GetProp(PREVIEW_SOURCE_PROP)))
+        return source if source.GetNumAtoms() and source.GetNumConformers() else None
+    except Exception as exc:
+        logging.debug("Could not read the source molecule of the preview: %s", exc)
+        return None
+
+
+def _record_cell(molecule, cell, shift=None) -> None:
+    """Note a periodic cell on its preview, so the next reader finds the real one.
+
+    A molecule boxed in vacuum gets no record: its padding must stay adjustable.
+    A record it already carried (one the generators do not use, such as a slab's)
+    moves with the atoms by ``shift``.
+    """
+    try:
+        if cell.source == "manual":
+            molecule.SetProp(PREVIEW_RECORD_PROP, molecule.GetProp(CELL_PROPERTY)
+                             if molecule.HasProp(CELL_PROPERTY) else "")
+        if cell.source != "molecule":
+            molecule.SetProp(CELL_PROPERTY, json.dumps({
+                "version": CELL_RECORD_VERSION,
+                "lattice": [[float(value) for value in row] for row in cell.lattice],
+                "origin": [0.0, 0.0, 0.0],
+                "pbc": [True, True, True],
+            }))
+        elif shift is not None:
+            record = cell_from_property(molecule)
+            if record is not None:
+                payload = json.loads(molecule.GetProp(CELL_PROPERTY))
+                payload["origin"] = [float(value) for value in record[1] + shift]
+                molecule.SetProp(CELL_PROPERTY, json.dumps(payload))
+    except Exception as exc:  # pragma: no cover - host molecule guard
+        logging.debug("Could not record the cell on the preview: %s", exc)
+
+
+def _positions_in_cell(cell, template, indices):
+    """(positions, shift) to draw a whole molecule at: moved as one body.
+
+    A cell folds its atoms into the box, which tears a molecule that crosses a
+    face.  The folding belongs in the written file; the host's molecule is the
+    user's own, so it keeps its shape.  ``shift`` is None when the cell is not
+    this molecule moved rigidly, and the cell's own positions are used.
+    """
+    cart = np.array([atom.cart for atom in cell.atoms], dtype=float)
+    if not template.GetNumConformers():
+        placed = np.zeros((template.GetNumAtoms(), 3))
+        placed[indices] = cart
+        return placed, None
+    given = conformer_positions(template)
+    if cell.source == "manual":
+        shift = np.zeros(3)
+    elif cell.source == "molecule_cell":
+        record = cell_from_property(template)
+        shift = np.zeros(3) if record is None else -record[1]
+    else:
+        shift = cart[0] - given[indices[0]]
+    placed = given + shift
+    delta = cart - placed[indices]
+    if cell.source in ("manual", "molecule_cell"):
+        images = np.rint(delta @ np.linalg.inv(cell.lattice))
+        delta = delta - images @ np.asarray(cell.lattice, dtype=float)
+    if np.abs(delta).max() > 1e-3:
+        placed[indices] = cart
+        return placed, None
+    return placed, shift
+
+
+def conformer_positions(molecule) -> np.ndarray:
+    """(N, 3) positions of the active conformer."""
+    conformer = molecule.GetConformer()
+    if hasattr(conformer, "GetPositions"):
+        return np.array(conformer.GetPositions(), dtype=float).reshape(-1, 3)
+    points = (conformer.GetAtomPosition(index) for index in range(molecule.GetNumAtoms()))
+    return np.array([(point.x, point.y, point.z) for point in points], dtype=float).reshape(-1, 3)
+
+
+def _copy_molecule_props(source, target) -> None:
+    """Carry the molecule's own properties over; RenumberAtoms drops them."""
+    for name in source.GetPropNames(True, False):
+        try:
+            target.SetProp(name, source.GetProp(name))
+        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+            logging.debug("Could not carry the property %s over: %s", name, exc)
+
 
 AXIS_COLORS = ("#ff4444", "#44dd44", "#4488ff")
 EDGE_COLOR = "#cccccc"
@@ -138,8 +306,10 @@ def build_molecule(cell, bonds: Optional[Sequence] = None, template=None):
     Boxing a molecule only moves it, so the original is reused with its
     coordinates replaced; rebuilding it from scratch would hand the viewer
     single bonds and lose the double bonds, aromaticity and charges the user
-    drew. Source indices allow ghost atoms to be omitted without losing the
-    remaining bonds. A mismatched or repeated mapping is ignored.
+    drew. A cell holding the whole molecule keeps its atom numbering and its
+    ghost atoms, so an atom selected in the host is the same atom here. A cell
+    reduced to fewer atoms keeps only those. A mismatched or repeated mapping
+    is ignored.
     """
     from rdkit import Chem
     from rdkit.Geometry import Point3D
@@ -155,20 +325,37 @@ def build_molecule(cell, bonds: Optional[Sequence] = None, template=None):
                          for index in indices) and len(set(indices)) == len(indices))
             if valid and all(template.GetAtomWithIdx(index).GetSymbol() == atom.element
                              for index, atom in zip(indices, atoms)):
-                editable = Chem.RWMol(template)
-                for index in reversed(range(template.GetNumAtoms())):
-                    if index not in indices:
-                        editable.RemoveAtom(index)
-                moved = Chem.RenumberAtoms(editable.GetMol(),
-                                          [sorted(indices).index(index) for index in indices])
+                if indices == sorted(indices) and holds_whole_molecule(cell, template):
+                    moved = Chem.Mol(template)
+                    positions, shift = _positions_in_cell(cell, template, indices)
+                else:
+                    editable = Chem.RWMol(template)
+                    for index in reversed(range(template.GetNumAtoms())):
+                        if index not in indices:
+                            editable.RemoveAtom(index)
+                    moved = Chem.RenumberAtoms(editable.GetMol(),
+                                              [sorted(indices).index(index) for index in indices])
+                    _copy_molecule_props(template, moved)
+                    positions, shift = [atom.cart for atom in atoms], None
+                    if len(atoms) < template.GetNumAtoms():
+                        # The atoms are renumbered, so the link to the 2D
+                        # editor would map a selection onto the wrong ones.
+                        for atom in moved.GetAtoms():
+                            if atom.HasProp("_original_atom_id"):
+                                atom.ClearProp("_original_atom_id")
+                for name in (PREVIEW_SOURCE_PROP, PREVIEW_RECORD_PROP):
+                    if moved.HasProp(name):
+                        moved.ClearProp(name)
                 if not moved.GetNumConformers():
-                    moved.AddConformer(Chem.Conformer(len(atoms)))
-                for conformer in moved.GetConformers():
-                    for index, atom in enumerate(atoms):
-                        x, y, z = (float(value) for value in atom.cart)
-                        conformer.SetAtomPosition(index, Point3D(x, y, z))
+                    moved.AddConformer(Chem.Conformer(moved.GetNumAtoms()))
+                # Only the active conformer is this cell; the others stay.
+                conformer = moved.GetConformer()
+                for index, position in enumerate(positions):
+                    x, y, z = (float(value) for value in position)
+                    conformer.SetAtomPosition(index, Point3D(x, y, z))
                 moved.UpdatePropertyCache(strict=False)
                 Chem.FastFindRings(moved)
+                _record_cell(moved, cell, shift)
                 return _mark_preview_molecule(moved)
         except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             # TypeError covers Boost.Python.ArgumentError: a host may hand over
@@ -205,6 +392,7 @@ def build_molecule(cell, bonds: Optional[Sequence] = None, template=None):
         x, y, z = (float(value) for value in atom.cart)
         conformer.SetAtomPosition(index, Point3D(x, y, z))
     molecule.AddConformer(conformer, assignId=True)
+    _record_cell(molecule, cell)
     return _mark_preview_molecule(molecule)
 
 
@@ -308,6 +496,8 @@ def show_cell(
     enter_3d: Optional[bool] = None,
     show_bonds: Optional[bool] = None,
     template=None,
+    mark: str = "1",
+    source=None,
 ) -> List[str]:
     """Put the cell in the host's 3D view: atoms first, then the box.
 
@@ -320,6 +510,10 @@ def show_cell(
     ``show_bonds`` defaults to :func:`bonds_by_default`: a molecule in a vacuum
     box is whole, so its bonds are all real, while a crystal is cut at its faces
     and every bond crossing one would be missing its partner.
+
+    ``mark`` lets a caller recognise its own preview later.  ``source`` is the
+    molecule the cell was made from; it is stored on the preview of a supercell
+    or a reduced cell (see :func:`store_source_molecule`).
 
     Raises ValueError if the cell cannot be shown, so the caller can report it.
     """
@@ -337,6 +531,9 @@ def show_cell(
     molecule = build_molecule(
         cell, infer_bonds(cell) if wanted else None, template=template
     )
+    _mark_preview_molecule(molecule, mark)
+    if source is not None and not holds_whole_molecule(cell, source):
+        store_source_molecule(molecule, source)
     if context is not None and hasattr(context, "current_molecule"):
         # Assigning current_molecule (rather than calling draw_molecule_3d)
         # keeps the host's own record in step, so later style changes redraw
