@@ -43,6 +43,8 @@ _UNCERTAINTY_RE = re.compile(
     r"^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?)(?:\(\d+\))?$"
 )
 
+_DEUTERIUM_LABEL = re.compile(r"D(?![a-z])")
+
 _FRACT_KEYS = (
     "_atom_site.fract_x",
     "_atom_site.fract_y",
@@ -53,12 +55,36 @@ _CART_KEYS = (
     "_atom_site.cartn_y",
     "_atom_site.cartn_z",
 )
+# Tags are compared in the form _normalize_tag gives them, so the dotted
+# (DDLm, mmCIF) spelling of each one below is recognised as well.
 _SYMOP_KEYS = (
     "_symmetry_equiv_pos_as_xyz",
     "_space_group_symop_operation_xyz",
-    "_space_group_symop.operation_xyz",
-    "_symmetry_equiv.pos_as_xyz",
 )
+# A magnetic CIF lists its symmetry here instead: the operations and, apart
+# from them, the centring translations of the magnetic cell.
+_MAGNETIC_OPERATION_KEY = "_space_group_symop_magn_operation_xyz"
+_MAGNETIC_CENTERING_KEY = "_space_group_symop_magn_centering_xyz"
+_ALL_SYMOP_KEYS = _SYMOP_KEYS + (_MAGNETIC_OPERATION_KEY, _MAGNETIC_CENTERING_KEY)
+
+_HM_KEYS = (
+    "_space_group_name_h-m_alt",
+    "_symmetry_space_group_name_h-m",
+    "_space_group_symmetry_space_group_name_h-m",
+    "_space_group_name_h-m_full",
+)
+_HALL_KEYS = ("_space_group_name_hall", "_symmetry_space_group_name_hall")
+_MAGNETIC_GROUP_KEYS = (
+    "_space_group_magn_name_bns",
+    "_space_group_magn_number_bns",
+    "_space_group_magn_name_og",
+    "_space_group_magn_number_og",
+)
+_IT_NUMBER_KEYS = ("_space_group_it_number", "_symmetry_int_tables_number")
+
+#: Written by :func:`write_cif` into the P1 text of an incomplete cell. The
+#: reader looks for it, as nothing else in a P1 file says that atoms are missing.
+_INCOMPLETE_NOTE = "# WARNING: only the asymmetric unit of the crystal; atoms are missing"
 
 
 @dataclass(frozen=True)
@@ -89,6 +115,12 @@ class Cell:
     symmetry_operations: int = 1
     #: Ghost and dummy atoms (Bq, H:, *) left out when a molecule was boxed.
     ghosts_dropped: int = 0
+    #: Vacancy sites (Vac) of the CIF, which hold no atom.
+    vacancies_dropped: int = 0
+    #: Only the asymmetric unit was read although the file declares a space
+    #: group.  Kept apart from ``space_group``, which a supercell or a slab
+    #: loses, so that the warning survives them.
+    incomplete: bool = False
 
     @property
     def volume(self) -> float:
@@ -222,18 +254,74 @@ def parse_symmetry_operation(text: str) -> Tuple[np.ndarray, np.ndarray]:
     return rotation, translation
 
 
-def _symmetry_operations_from_loops(loops) -> List[Tuple[np.ndarray, np.ndarray]]:
+def _operations_from_loop(loops, keys) -> List[Tuple[np.ndarray, np.ndarray]]:
+    """The operations of the first loop that lists any under one of ``keys``."""
     for headers, rows in loops:
-        for header in headers:
-            if header in _SYMOP_KEYS:
-                operations = []
-                for row in rows:
-                    try:
-                        operations.append(parse_symmetry_operation(row[header]))
-                    except (ValueError, KeyError):
-                        continue
-                return operations
+        header = next((name for name in headers if name in keys), None)
+        if header is None:
+            continue
+        operations = []
+        for row in rows:
+            text = str(row[header]).strip()
+            if text in ("?", ".", ""):  # an unfilled template row
+                continue
+            # The fourth component of a magnetic operation is time reversal;
+            # it does not move an atom.
+            parts = text.strip("'\"").split(",")
+            magnetic = header not in _SYMOP_KEYS and len(parts) == 4
+            try:
+                rotation, translation = parse_symmetry_operation(
+                    ",".join(parts[:3]) if magnetic else text
+                )
+                if (
+                    np.abs(rotation - np.round(rotation)).max() > 1e-6
+                    or abs(abs(np.linalg.det(rotation)) - 1.0) > 1e-6
+                ):
+                    raise ValueError("not a symmetry operation of a lattice")
+            except (ValueError, ZeroDivisionError) as exc:
+                raise ValueError(
+                    f"CIF symmetry operation {text!r} cannot be read. Leaving it out "
+                    "would lose atoms of the crystal; correct it in the file."
+                ) from exc
+            operations.append((rotation, translation))
+        if operations:
+            return operations
     return []
+
+
+def _magnetic_operations(loops) -> List[Tuple[np.ndarray, np.ndarray]]:
+    """Every centring x operation of a magnetic CIF, each once."""
+    operations = _operations_from_loop(loops, (_MAGNETIC_OPERATION_KEY,))
+    centerings = _operations_from_loop(loops, (_MAGNETIC_CENTERING_KEY,))
+    if not operations and not centerings:
+        return []
+    identity = [(np.eye(3), np.zeros(3))]
+    combined: List[Tuple[np.ndarray, np.ndarray]] = []
+    for turn, shift in centerings or identity:
+        for rotation, translation in operations or identity:
+            product = (turn @ rotation, wrap_fractional(turn @ translation + shift))
+            # Two operations that differ only in time reversal are the same here.
+            if not any(
+                np.array_equal(product[0], other)
+                and np.abs((product[1] - moved + 0.5) % 1.0 - 0.5).max() < 1e-3
+                for other, moved in combined
+            ):
+                combined.append(product)
+    return combined
+
+
+def _symmetry_operations_from_loops(loops) -> List[Tuple[np.ndarray, np.ndarray]]:
+    # The magnetic loops go first: they are the ones that belong to the cell
+    # and the sites of a magnetic CIF.
+    return _magnetic_operations(loops) or _operations_from_loop(loops, _SYMOP_KEYS)
+
+
+def _is_p1(symbol: Optional[str]) -> bool:
+    """True for P1, also as a Hall symbol, an IT number or a magnetic group."""
+    text = re.sub(r"[\s_']", "", str(symbol or "")).upper()
+    return text in ("P1", "P111", "P11", "PS1", "1") or bool(
+        re.fullmatch(r"1\.\d+(\.\d+)?", text)
+    )
 
 
 def _spacegroup_operations(symbol: Optional[str]) -> List[Tuple[np.ndarray, np.ndarray]]:
@@ -266,21 +354,15 @@ def apply_symmetry(
     if not operations:
         operations = [(np.eye(3), np.zeros(3))]
 
+    lattice = np.asarray(lattice, dtype=float)
+    rotations = np.array([rotation for rotation, _ in operations], dtype=float)
+    translations = np.array([translation for _, translation in operations], dtype=float)
+
     expanded: List[CellAtom] = []
     for atom in atoms:
-        seen: List[np.ndarray] = []
-        for rotation, translation in operations:
-            fract = wrap_fractional(rotation @ np.asarray(atom.fract, dtype=float) + translation)
-
-            duplicate = False
-            for previous in seen:
-                if minimum_image_distance(fract, previous, lattice) ** 2 < _DUPLICATE_TOL_SQ:
-                    duplicate = True
-                    break
-            if duplicate:
-                continue
-
-            seen.append(fract.copy())
+        images = wrap_fractional(rotations @ np.asarray(atom.fract, dtype=float) + translations)
+        for index in _first_of_each(images, lattice, math.sqrt(_DUPLICATE_TOL_SQ)):
+            fract = images[index].copy()
             expanded.append(
                 CellAtom(
                     label=atom.label,
@@ -310,6 +392,11 @@ def normalize_element(value: str) -> str:
     # fallback below would otherwise read it as tungsten.
     if re.match(r"(?i)wat(?![a-z])", text):
         return "O"
+    # Deuterium is hydrogen to an electronic-structure code (same potential,
+    # another mass). A bare "T" is not read as tritium: it is the usual name
+    # of a tetrahedral site.
+    if re.match(r"(?i)(?:d|2h)(?![a-z])", text):
+        return "H"
     match = re.match(r"([A-Za-z]{1,2})", text)
     if not match:
         return "X"
@@ -319,6 +406,46 @@ def normalize_element(value: str) -> str:
         if symbol[0] in _KNOWN_ELEMENTS:
             return symbol[0]
     return symbol
+
+
+def _formula_elements(tags: Dict[str, str]) -> frozenset:
+    """Elements of _chemical_formula_sum; empty when it cannot be trusted."""
+    found = set()
+    for token in str(tags.get("_chemical_formula_sum", "")).strip().strip("'\"").split():
+        match = re.fullmatch(r"([A-Z][a-z]?)[\d.]*", token)
+        symbol = match.group(1) if match else ""
+        if not match or not (symbol == "D" or is_element(symbol)):
+            return frozenset()
+        found.add("H" if symbol == "D" else symbol)
+    return frozenset(found)
+
+
+def _element_from_label(label: str, formula_elements: frozenset) -> str:
+    """Element of a site that has no type symbol.
+
+    ``HO1`` can be holmium or a hydroxyl hydrogen and ``CD1`` cadmium or a
+    carbon; the formula of the compound, when the file gives it, decides.
+    """
+    symbol = normalize_element(label)
+    if symbol not in formula_elements and len(symbol) == 2 and symbol[0] in formula_elements:
+        return symbol[0]
+    return symbol
+
+
+def _is_vacancy(symbol: Optional[str], label: str, formula_elements: frozenset) -> bool:
+    """True for a site written as a vacancy (``Vac1``, type ``Va``)."""
+    if re.match(r"(?i)vac(ancy|ant)?(?![a-z])", symbol or label):
+        return True
+    if symbol:
+        return re.match(r"(?i)va(?![a-z])", symbol) is not None
+    if not re.match(r"(?i)va(?![a-z])", label) or "V" in formula_elements:
+        return False
+    if not formula_elements:
+        raise ValueError(
+            f"CIF site {label} can be a vacancy or vanadium. Add _atom_site_type_symbol "
+            "to the file, or remove the site if it is a vacancy."
+        )
+    return True
 
 
 def is_element(symbol: str) -> bool:
@@ -385,7 +512,9 @@ def _split_cif_line(line: str) -> List[str]:
 
 
 def _normalize_tag(tag: str) -> str:
-    lowered = tag.lower()
+    # DDLm and mmCIF names differ from the older ones only by the dot after the
+    # category (_cell.length_a, _space_group.name_H-M_alt).
+    lowered = tag.lower().replace(".", "_")
     if lowered.startswith("_atom_site_"):
         return "_atom_site." + lowered[len("_atom_site_") :]
     return lowered
@@ -415,6 +544,27 @@ def _logical_lines(text: str) -> Iterable[str]:
         yield stripped
 
 
+def _symop_values(tokens: List[str], headers: List[str]) -> List[str]:
+    """Values of one line of a symmetry loop, an unquoted ``x, y, z`` as one value.
+
+    Without quotes the blanks after the commas split the operation into pieces.
+    Only a loop whose last column is the operation can be put right, which is
+    how they are written.
+    """
+    before = len(headers) - 1
+    if not headers or headers[-1] not in _ALL_SYMOP_KEYS or len(tokens) <= before:
+        return tokens
+    values = tokens[before :: before + 1]
+    if len(tokens) % (before + 1) == 0 and all(
+        value.count(",") >= 2 or value in ("?", ".") for value in values
+    ):
+        return tokens
+    rest = tokens[before:]
+    if before == 0 and rest[0].isdigit():  # numbered rows under a single header
+        rest = rest[1:]
+    return tokens[:before] + [" ".join(rest)] if rest else tokens
+
+
 def read_cif_tokens(text: str):
     lines = list(_logical_lines(text))
     tags: Dict[str, str] = {}
@@ -429,33 +579,51 @@ def read_cif_tokens(text: str):
             data_name = line[5:].strip() or data_name
             index += 1
             continue
-        if lower == "loop_":
+        if lower.split()[:1] == ["loop_"]:
+            # Tags, and even values, may follow loop_ on the same line.
+            pending = _split_cif_line(line)[1:]
             index += 1
             headers = []
-            while index < len(lines) and lines[index].startswith("_"):
-                headers.append(_normalize_tag(_split_cif_line(lines[index])[0]))
+            while True:
+                while pending and pending[0].startswith("_"):
+                    headers.append(_normalize_tag(pending.pop(0)))
+                if pending or index >= len(lines) or not lines[index].startswith("_"):
+                    break
+                pending = _split_cif_line(lines[index])
                 index += 1
 
-            values = []
+            values = _symop_values(pending, headers)
+            broken = line  # the first line after the last complete row
             while index < len(lines):
                 current = lines[index]
                 current_lower = current.lower()
                 if (
-                    current_lower == "loop_"
+                    current_lower.split()[:1] == ["loop_"]
                     or current.startswith("_")
                     or current_lower.startswith("data_")
+                    or current_lower in ("stop_", "end")  # not CIF, but written
                 ):
                     break
-                values.extend(_split_cif_line(current))
+                if headers and len(values) % len(headers) == 0:
+                    broken = current
+                values.extend(_symop_values(_split_cif_line(current), headers))
                 index += 1
 
             rows = []
             if headers:
                 width = len(headers)
-                for start in range(0, len(values), width):
-                    row_values = values[start : start + width]
-                    if len(row_values) == width:
-                        rows.append(dict(zip(headers, row_values)))
+                rest = len(values) % width
+                coordinates = any(key in headers for key in _FRACT_KEYS + _CART_KEYS)
+                if rest and (coordinates or any(key in headers for key in _ALL_SYMOP_KEYS)):
+                    # Dropping the incomplete row would drop an atom or a
+                    # symmetry operation without a word.
+                    raise ValueError(
+                        f"The {'atom' if coordinates else 'symmetry'} loop of the CIF has "
+                        f"{len(values)} values, which do not fill rows of {width} columns. "
+                        f"A value is missing or too many, at or after the line {broken!r}."
+                    )
+                for start in range(0, len(values) - rest, width):
+                    rows.append(dict(zip(headers, values[start : start + width])))
             loops.append((headers, rows))
             if len(rows) == 1:
                 # A loop_ around single-valued tags (written in error by some
@@ -537,14 +705,26 @@ def _coordinate(value: str) -> float:
     return parse_cif_number(value)
 
 
-def _atoms_from_loop(rows, lattice: np.ndarray) -> List[CellAtom]:
+def _atoms_from_loop(
+    rows, lattice: np.ndarray, formula_elements: frozenset = frozenset()
+) -> Tuple[List[CellAtom], int]:
+    """The sites of the atom loop, and how many vacancy sites were left out."""
     atoms: List[CellAtom] = []
     unknown: List[str] = []
+    vacancies = 0
     for row in rows:
         label = row.get("_atom_site.label") or row.get("_atom_site.id") or "Atom"
-        element = normalize_element(
-            row.get("_atom_site.type_symbol") or row.get("_atom_site.label") or label
+        symbol = str(row.get("_atom_site.type_symbol") or "").strip()
+        if symbol in ("?", "."):
+            symbol = ""
+        if _is_vacancy(symbol, str(label), formula_elements):
+            vacancies += 1
+            continue
+        element = (
+            normalize_element(symbol) if symbol else _element_from_label(label, formula_elements)
         )
+        if re.match(r"(?i)d|2h", symbol) and element == "H" and not _DEUTERIUM_LABEL.match(label):
+            label = f"D_{label}"  # the label is what remembers the isotope
 
         # A coordinate of "." is 0 in an ICSD export, where trailing zeros
         # are dropped. Dropping those rows silently lost every atom at the
@@ -581,7 +761,7 @@ def _atoms_from_loop(rows, lattice: np.ndarray) -> List[CellAtom]:
             "CIF site(s) without readable coordinates: " + ", ".join(unknown)
             + ". Leaving them out would change the crystal; fix or remove them in the file."
         )
-    return atoms
+    return atoms, vacancies
 
 
 def _first_tag(tags: Dict[str, str], keys: Sequence[str]) -> Optional[str]:
@@ -599,7 +779,16 @@ def parse_cif(text: str, name: str = "CIF", expand: bool = True) -> Cell:
     A file with several data blocks is read from the first block that holds a
     whole structure.
     """
-    tags, loops, data_name = read_cif_tokens(_structure_block(text))
+    block = _structure_block(text)
+    tags, loops, data_name = read_cif_tokens(block)
+    rows = _find_atom_loop(loops)
+    if rows and _FRACT_KEYS[0] not in rows[0] and re.search(
+        r"(?im)(?:^|\s)_atom_site\.cartn_x(?:\s|$)", block
+    ):
+        raise ValueError(
+            "This is a macromolecular CIF (mmCIF) with Cartesian coordinates. Only "
+            "CIFs with fractional coordinates (_atom_site_fract_x) can be read."
+        )
 
     lengths = (
         _required_float(tags, "_cell_length_a"),
@@ -613,25 +802,28 @@ def parse_cif(text: str, name: str = "CIF", expand: bool = True) -> Cell:
     )
     lattice = cell_vectors(lengths, angles)
 
-    atoms = _atoms_from_loop(_find_atom_loop(loops), lattice)
+    atoms, vacancies = _atoms_from_loop(rows, lattice, _formula_elements(tags))
     if not atoms:
         raise ValueError("CIF does not contain readable atom positions.")
 
-    space_group = _first_tag(
-        tags,
-        [
-            "_space_group_name_h-m_alt",
-            "_symmetry_space_group_name_h-m",
-            "_space_group.symmetry_space_group_name_h-m",
-        ],
+    symbol = _first_tag(tags, _HM_KEYS)
+    magnetic_group = _first_tag(tags, _MAGNETIC_GROUP_KEYS)
+    space_group = symbol or _first_tag(tags, _HALL_KEYS) or magnetic_group
+    if space_group is None:
+        number = _first_tag(tags, _IT_NUMBER_KEYS)
+        if number is not None:
+            space_group = "P 1" if _is_p1(number) else f"No. {number}"
+    declared = any(
+        name is not None and not _is_p1(name) for name in (space_group, magnetic_group)
     )
 
     applied = 0
     if expand:
         operations = _symmetry_operations_from_loops(loops)
         if not operations:
-            operations = _spacegroup_operations(space_group)
+            operations = _spacegroup_operations(symbol)
         applied = max(1, len(operations))
+        incomplete = declared and applied == 1
         atoms = apply_symmetry(atoms, lattice, operations)
     else:
         # apply_symmetry folds into [0, 1) on the way; do the same here so the
@@ -646,6 +838,11 @@ def parse_cif(text: str, name: str = "CIF", expand: bool = True) -> Cell:
             )
             for atom in atoms
         ]
+        try:
+            listed = len(_symmetry_operations_from_loops(loops))
+        except ValueError:  # an unreadable row does not matter when none is applied
+            listed = 2
+        incomplete = declared or (space_group is None and listed > 1)
 
     return Cell(
         name=data_name or name,
@@ -656,12 +853,21 @@ def parse_cif(text: str, name: str = "CIF", expand: bool = True) -> Cell:
         space_group=space_group,
         source="cif",
         symmetry_operations=applied,
+        vacancies_dropped=vacancies,
+        incomplete=incomplete or _INCOMPLETE_NOTE in block,
     )
 
 
 def parse_cif_file(path: str, expand: bool = True) -> Cell:
-    with open(path, "r", encoding="utf-8") as handle:
-        return parse_cif(handle.read(), name=path, expand=expand)
+    with open(path, "rb") as handle:
+        data = handle.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # Older files hold an author name or a degree sign in Latin-1. 0x85, an
+        # ellipsis on Windows, would otherwise count as a line break.
+        text = data.decode("latin-1").replace("\x85", " ")
+    return parse_cif(text, name=path, expand=expand)
 
 
 # --------------------------------------------------------------------------
@@ -1126,19 +1332,24 @@ def cell_from_viewer_structure(structure, expand_asymmetric: bool = True) -> Cel
     if len(lengths) != 3 or len(angles) != 3:
         lengths, angles = lattice_parameters(lattice)
 
-    source_atoms = getattr(structure, "atoms", ()) or ()
-    atoms = [
-        CellAtom(
-            label=str(getattr(atom, "label", "") or "Atom"),
-            element=normalize_element(getattr(atom, "element", "X")),
-            fract=wrap_fractional(np.asarray(atom.fract, dtype=float)),
-            cart=fractional_to_cartesian(
-                wrap_fractional(np.asarray(atom.fract, dtype=float)), lattice
-            ),
-            occupancy=getattr(atom, "occupancy", None),
+    atoms: List[CellAtom] = []
+    for atom in getattr(structure, "atoms", ()) or ():
+        fract = wrap_fractional(np.asarray(atom.fract, dtype=float))
+        # ``element`` names only the main occupant of a mixed site; the viewer
+        # lists all of them, as (element, occupancy), in ``species``.
+        species = tuple(getattr(atom, "species", None) or ()) or (
+            (getattr(atom, "element", "X"), getattr(atom, "occupancy", None)),
         )
-        for atom in source_atoms
-    ]
+        for element, occupancy in species:
+            atoms.append(
+                CellAtom(
+                    label=str(getattr(atom, "label", "") or "Atom"),
+                    element=normalize_element(element),
+                    fract=fract,
+                    cart=fractional_to_cartesian(fract, lattice),
+                    occupancy=occupancy,
+                )
+            )
     if not atoms:
         raise ValueError("The CIF Viewer structure contains no atoms.")
 
@@ -1165,6 +1376,7 @@ def cell_from_viewer_structure(structure, expand_asymmetric: bool = True) -> Cel
         space_group=space_group,
         source="cif_viewer",
         symmetry_operations=applied,
+        incomplete=applied == 0 and not _is_p1(space_group),
     )
 
 
@@ -1195,6 +1407,8 @@ def write_cif(cell: Cell, name: Optional[str] = None) -> str:
         "_atom_site_fract_z",
         "_atom_site_occupancy",
     ]
+    if cell.incomplete:
+        lines.insert(1, _INCOMPLETE_NOTE)
     counters: Dict[str, int] = {}
     for atom in cell.atoms:
         counters[atom.element] = counters.get(atom.element, 0) + 1
@@ -1239,8 +1453,15 @@ def vacuum_gap(cell: Cell) -> float:
     return max(0.0, float(max(gaps.max() if len(gaps) else 0.0, wrap)))
 
 
+#: Largest distance (Angstrom) between an atom and its image that still counts
+#: as a translation of the crystal.  Room for coordinates rounded to four
+#: decimals, but less than a real distortion: 0.1 took the tilt of the oxygen
+#: octahedra out of SrTiO3 (atoms 0.09 A off) and any displacement of 0.05 A.
+_TRANSLATION_TOL = 0.02
+
+
 def translation_symmetries(
-    cell: Cell, tolerance: float = 0.1, limit: int = 400
+    cell: Cell, tolerance: float = _TRANSLATION_TOL, limit: int = 400
 ) -> List[np.ndarray]:
     """Fractional translations that map the structure onto itself.
 
@@ -1250,6 +1471,13 @@ def translation_symmetries(
     symbol at all, and a structure handed over by the CIF Viewer all work the
     same way.
     """
+    return [_snap_fraction(shift) for shift, _ in _translations(cell, tolerance, limit)]
+
+
+def _translations(
+    cell: Cell, tolerance: float, limit: int = 400
+) -> List[Tuple[np.ndarray, float]]:
+    """(translation, largest distance of an atom from its image) pairs."""
     atoms = cell.atoms
     count = len(atoms)
     if count < 2 or count > int(limit):
@@ -1257,56 +1485,71 @@ def translation_symmetries(
 
     lattice = np.asarray(cell.lattice, dtype=float)
     fract = np.array([atom.fract for atom in atoms], dtype=float)
-    elements = [atom.element for atom in atoms]
-    occupancies = [atom.occupancy for atom in atoms]
+    species: Dict[tuple, List[int]] = {}
+    for index, atom in enumerate(atoms):
+        species.setdefault((atom.element, atom.occupancy), []).append(index)
+    # The rarest species settles most candidates with the fewest distances.
+    groups = [fract[members] for members in sorted(species.values(), key=len)]
 
-    def maps_onto_itself(shift: np.ndarray) -> bool:
-        neighbours = []
-        for index in range(count):
-            target = fract[index] + shift
-            matches = []
-            for other in range(count):
-                if elements[other] != elements[index]:
-                    continue
-                if occupancies[other] != occupancies[index]:
-                    continue
-                if minimum_image_distance(target, fract[other], lattice) < tolerance:
-                    matches.append(other)
-            if not matches:
-                return False
-            neighbours.append(matches)
-        # Every site must have a distinct image: presence alone loses repeated
-        # sites and can turn an unequal population into a false translation.
-        owners = {}
-
-        def assign(index, visited):
-            for other in neighbours[index]:
-                if other in visited:
-                    continue
-                visited.add(other)
-                if other not in owners or assign(owners[other], visited):
-                    owners[other] = index
-                    return True
-            return False
-
-        if not all(assign(index, set()) for index in range(count)):
-            return False
-        return True
+    def largest_error(shift: np.ndarray) -> Optional[float]:
+        """None unless the shift carries every atom onto one of its own kind."""
+        worst = 0.0
+        for sites in groups:
+            rows, columns = _neighbour_pairs(sites + shift, sites, lattice, tolerance)
+            squared = np.full((len(sites), len(sites)), np.inf)
+            squared[rows, columns] = _image_squared(
+                sites[rows] + shift - sites[columns], lattice, tolerance
+            )
+            near = squared < tolerance * tolerance
+            if not near.any(axis=1).all():
+                return None
+            # Every site must have a distinct image: presence alone loses
+            # repeated sites and can turn an unequal population into a false
+            # translation.
+            images = _distinct_images(near)
+            if images is None:
+                return None
+            worst = max(worst, float(squared[np.arange(len(sites)), images].max()))
+        return math.sqrt(worst)
 
     # A translation must carry atom 0 onto some atom of the same element, so
     # only those differences can possibly work.
-    found: List[np.ndarray] = []
-    for index in range(1, count):
-        if elements[index] != elements[0] or occupancies[index] != occupancies[0]:
-            continue
+    found: List[Tuple[np.ndarray, float]] = []
+    for index in species[(atoms[0].element, atoms[0].occupancy)][1:]:
         shift = wrap_fractional(fract[index] - fract[0])
-        if np.allclose(shift, 0.0, atol=1e-6):
+        if _image_squared(shift, lattice, tolerance) < tolerance * tolerance:
+            continue  # so short that every atom would be its own image
+        if any(np.abs(shift - previous).max() <= 1e-4 for previous, _ in found):
             continue
-        if any(np.allclose(shift, previous, atol=1e-4) for previous in found):
-            continue
-        if maps_onto_itself(shift):
-            found.append(_snap_fraction(shift))
+        error = largest_error(shift)
+        if error is not None:
+            found.append((shift, error))
     return found
+
+
+def _distinct_images(near: np.ndarray) -> Optional[np.ndarray]:
+    """One column per row of a match table, no column twice; None if impossible."""
+    images = near.argmax(axis=1)
+    if len(np.unique(images)) == len(images):
+        return images
+
+    owners: Dict[int, int] = {}
+
+    def assign(row, visited):
+        for column in np.nonzero(near[row])[0]:
+            if column in visited:
+                continue
+            visited.add(column)
+            if column not in owners or assign(owners[column], visited):
+                owners[column] = row
+                return True
+        return False
+
+    if not all(assign(row, set()) for row in range(len(near))):
+        return None
+    for column, row in owners.items():
+        images[row] = column
+    return images
 
 
 def _snap_fraction(shift: np.ndarray, tolerance: float = 1e-3) -> np.ndarray:
@@ -1326,52 +1569,70 @@ def _snap_fraction(shift: np.ndarray, tolerance: float = 1e-3) -> np.ndarray:
     return snapped
 
 
-def primitive_transformation(cell: Cell, tolerance: float = 0.1) -> Optional[np.ndarray]:
+def _translation_group(
+    translations: List[Tuple[np.ndarray, float]], lattice: np.ndarray, tolerance: float
+) -> Optional[np.ndarray]:
+    """The translations as whole multiples of 1/m, or None if they form no group.
+
+    The m - 1 translations of a crystal and the zero vector make a group of m
+    members, and m times any of them is a lattice vector.  So the exact
+    fractions are known however the coordinates were rounded, and whether the
+    set is complete can be tested in whole numbers.
+    """
+    order = len(translations) + 1
+    shifts = np.array([shift for shift, _ in translations], dtype=float)
+    whole = np.rint(shifts * order)
+    if np.linalg.norm((shifts - whole / order) @ lattice, axis=1).max() > tolerance:
+        return None
+    whole = whole.astype(np.int64) % order
+    weights = np.array([order * order, order, 1])
+    members = np.unique(np.append(whole @ weights, 0))
+    if len(members) != order:
+        return None
+    sums = (whole[:, None, :] + whole[None, :, :]) % order
+    if not np.isin(sums @ weights, members).all():
+        return None
+    return whole
+
+
+def primitive_transformation(
+    cell: Cell, tolerance: float = _TRANSLATION_TOL
+) -> Optional[np.ndarray]:
     """Fractional basis (rows) of the primitive lattice, or None if already primitive.
 
-    Built by picking the smallest-volume full-rank triple from the translations
-    plus the unit vectors, then checking that every translation is an integer
-    combination of it — which is what makes the result a lattice basis rather
-    than three vectors that merely happen to be short.
+    Built by picking the first triple, from the translations plus the unit
+    vectors, whose volume is that of the primitive cell.
     """
-    translations = translation_symmetries(cell, tolerance=tolerance)
-    if not translations:
-        return None
-
-    candidates = list(translations) + [np.eye(3)[index] for index in range(3)]
-    best: Optional[np.ndarray] = None
-    best_volume = 1.0 - 1e-9
-
-    for first in range(len(candidates)):
-        for second in range(first + 1, len(candidates)):
-            for third in range(second + 1, len(candidates)):
-                matrix = np.array(
-                    [candidates[first], candidates[second], candidates[third]], dtype=float
-                )
-                volume = abs(float(np.linalg.det(matrix)))
-                if volume < 1e-6 or volume >= best_volume:
-                    continue
-                # 1/volume is how many copies of the primitive cell this cell holds.
-                if abs(round(1.0 / volume) - 1.0 / volume) > 1e-6:
-                    continue
-                inverse = np.linalg.inv(matrix)
-                if not all(
-                    np.allclose(np.round(shift @ inverse), shift @ inverse, atol=1e-4)
-                    for shift in candidates
-                ):
-                    continue
-                best, best_volume = matrix, volume
-
-    if best is None:
-        # A near-translation (an atom 0.05 A off a centring position) passes
+    lattice = np.asarray(cell.lattice, dtype=float)
+    translations = _translations(cell, tolerance)
+    whole = None
+    while translations:
+        whole = _translation_group(translations, lattice, tolerance)
+        if whole is not None:
+            break
+        # A near-translation (an atom 0.015 A off a centring position) passes
         # the tolerance beside the true ones, and the set no longer forms a
-        # lattice. The true centring is exact, so look again more strictly.
-        if tolerance > 0.011:
-            return primitive_transformation(cell, tolerance=0.01)
+        # group. The true centring fits better, so drop the worst and look again.
+        limit = max(error for _, error in translations) - 1e-4
+        translations = [item for item in translations if item[1] < limit]
+    if whole is None:
         return None
-    if np.linalg.det(best) < 0:
-        best = best[[1, 0, 2]]
-    return best
+
+    order = len(whole) + 1
+    candidates = np.vstack([whole, order * np.eye(3, dtype=np.int64)])
+    for first in range(len(candidates) - 2):
+        # Whole numbers: the determinant is order**3 times the volume, and the
+        # primitive cell has the volume 1/order.
+        normals = np.cross(candidates[first], candidates[first + 1 :])
+        volumes = np.abs(normals @ candidates[first + 1 :].T)
+        hits = np.argwhere(np.triu(volumes == order * order, k=1))
+        if len(hits):
+            second, third = hits[0] + first + 1
+            best = candidates[[first, second, third]] / float(order)
+            if np.linalg.det(best) < 0:
+                best = best[[1, 0, 2]]
+            return best
+    return None  # pragma: no cover - a group always holds a basis
 
 
 def lll_reduce(lattice) -> Tuple[np.ndarray, np.ndarray]:
@@ -1440,7 +1701,38 @@ def lll_reduce(lattice) -> Tuple[np.ndarray, np.ndarray]:
     return basis, np.rint(transformation).astype(int)
 
 
-def primitive_cell(cell: Cell, tolerance: float = 0.1, reduce_basis: bool = True) -> Cell:
+def _reduce_in_plane(lattice: np.ndarray) -> np.ndarray:
+    """Shortest a and b in the a-b plane; c is kept as it stands."""
+    normal = np.cross(lattice[0], lattice[1])
+    height = float(np.abs(lattice).max()) * 10.0
+    rows, _ = lll_reduce(
+        np.vstack([lattice[:2], height * normal / np.linalg.norm(normal)])
+    )
+    reduced = np.vstack([rows[:2], lattice[2]])
+    return reduced if np.linalg.det(reduced) > 0 else reduced[[1, 0, 2]]
+
+
+def _reduce_slab(lattice: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    """Reduced basis of a slab with the vacuum still along c.
+
+    Reducing all three vectors orders them by length, which put the vacuum
+    along a when the surface cell was longer than c; k_c = 1 and a dipole
+    correction along c then acted on the wrong axis.
+    """
+    in_plane = np.abs(lattice @ normal) < 1e-6 * np.linalg.norm(lattice, axis=1)
+    if list(in_plane) == [True, True, False]:
+        return _reduce_in_plane(lattice)
+    lattice, _ = lll_reduce(lattice)
+    in_plane = np.abs(lattice @ normal) < 1e-6 * np.linalg.norm(lattice, axis=1)
+    if in_plane.sum() == 2:
+        last = int(np.argmin(in_plane))
+        lattice = lattice[[(last + 1) % 3, (last + 2) % 3, last]]
+    return lattice
+
+
+def primitive_cell(
+    cell: Cell, tolerance: float = _TRANSLATION_TOL, reduce_basis: bool = True
+) -> Cell:
     """Reduce a centred (or repeated) cell to its primitive one.
 
     Returns the cell unchanged when it is already primitive.  Only translational
@@ -1451,24 +1743,37 @@ def primitive_cell(cell: Cell, tolerance: float = 0.1, reduce_basis: bool = True
     if matrix is None:
         return cell
 
-    lattice = matrix @ np.asarray(cell.lattice, dtype=float)
+    original_lattice = np.asarray(cell.lattice, dtype=float)
+    lattice = matrix @ original_lattice
     if reduce_basis:
-        lattice, _ = lll_reduce(lattice)
+        if looks_like_slab(cell):
+            normal = np.cross(original_lattice[0], original_lattice[1])
+            lattice = _reduce_slab(lattice, normal / np.linalg.norm(normal))
+        else:
+            lattice, _ = lll_reduce(lattice)
 
-    kept: List[CellAtom] = []
     inverse = np.linalg.inv(lattice)
-    for atom in cell.atoms:
-        fract = wrap_fractional(np.asarray(atom.cart, dtype=float) @ inverse)
-        if any(
-            atom.element == previous.element
-            and atom.occupancy == previous.occupancy
-            and minimum_image_distance(fract, previous.fract, lattice) < tolerance
-            for previous in kept
-        ):
-            continue
-        kept.append(
-            replace(atom, fract=fract, cart=fractional_to_cartesian(fract, lattice))
+    fract = np.array(
+        [wrap_fractional(np.asarray(atom.cart, dtype=float) @ inverse) for atom in cell.atoms]
+    )
+    species: Dict[tuple, List[int]] = {}
+    for index, atom in enumerate(cell.atoms):
+        species.setdefault((atom.element, atom.occupancy), []).append(index)
+    # Twice the tolerance: an atom and its image may be off by that much from
+    # the exact fraction the translation was set to.
+    indices = sorted(
+        members[index]
+        for members in species.values()
+        for index in _first_of_each(fract[members], lattice, 2.0 * tolerance)
+    )
+    kept = [
+        replace(
+            cell.atoms[index],
+            fract=fract[index],
+            cart=fractional_to_cartesian(fract[index], lattice),
         )
+        for index in indices
+    ]
 
     expected = len(cell.atoms) * abs(float(np.linalg.det(matrix)))
     if abs(len(kept) - expected) > 1e-6:
@@ -1527,6 +1832,38 @@ def _minimum_image_squared(delta, lattice, basis):
     return best
 
 
+def _image_squared(delta: np.ndarray, lattice, cutoff: float) -> np.ndarray:
+    """Squared minimum-image length of many fractional differences at once.
+
+    Exact below ``cutoff``; above it a value may belong to an image that is not
+    the nearest one, but is never below the cutoff by mistake.
+    """
+    lattice = np.asarray(lattice, dtype=float)
+    basis = _image_basis(tuple(lattice.flat))
+    reduced, inverse, _ = basis
+    if 2.0 * cutoff * np.linalg.norm(inverse, axis=0).max() < 1.0:
+        # A vector shorter than half the spacing of the lattice planes has all
+        # its fractions below 1/2, so rounding finds it.
+        fraction = (delta @ lattice) @ inverse
+        offset = (fraction - np.round(fraction)) @ reduced
+        return np.einsum("...i,...i->...", offset, offset)
+    flat = delta.reshape(-1, 3)
+    squared = np.array([_minimum_image_squared(row, lattice, basis) for row in flat])
+    return squared.reshape(delta.shape[:-1])
+
+
+def _first_of_each(fract: np.ndarray, lattice, cutoff: float) -> List[int]:
+    """Indices of the sites left when each one near an earlier kept one is dropped."""
+    near = _image_squared(fract[:, None, :] - fract[None, :, :], lattice, cutoff) < cutoff**2
+    kept: List[int] = []
+    covered = np.zeros(len(fract), dtype=bool)
+    for index in range(len(fract)):
+        if not covered[index]:
+            kept.append(index)
+            covered |= near[index]
+    return kept
+
+
 def minimum_image_distance(fract_a, fract_b, lattice) -> float:
     """Shortest distance across all periodic images, including unreduced cells."""
     delta = np.asarray(fract_a, dtype=float) - np.asarray(fract_b, dtype=float)
@@ -1539,36 +1876,68 @@ def minimum_image_distance(fract_a, fract_b, lattice) -> float:
     return math.sqrt(_minimum_image_squared(delta, lattice, basis))
 
 
+def _neighbour_pairs(first: np.ndarray, second: np.ndarray, lattice: np.ndarray, cutoff: float):
+    """Pairs (i of ``first``, j of ``second``) that can lie within ``cutoff``.
+
+    Found from a grid over the cell: each bin is at least ``cutoff`` wide, so
+    both sites of such a pair are in the same or in touching bins.
+    """
+    _, inverse, _ = _image_basis(tuple(lattice.flat))
+    widths = np.linalg.norm(inverse, axis=0) * cutoff
+    bins = np.clip((1.0 / widths).astype(np.int64), 1, 1000)
+    weights = np.array([bins[1] * bins[2], bins[2], 1])
+
+    def bin_of(fract):
+        folded = (fract @ lattice) @ inverse % 1.0
+        return np.minimum((folded * bins).astype(np.int64), bins - 1)
+
+    code = bin_of(second) @ weights
+    order = np.argsort(code, kind="stable")
+    ordered = code[order]
+    position = bin_of(first)
+
+    rows, columns = [], []
+    steps = [(0,) if n == 1 else (0, 1) if n == 2 else (-1, 0, 1) for n in bins]
+    for step in itertools.product(*steps):
+        target = ((position + step) % bins) @ weights
+        start = np.searchsorted(ordered, target, side="left")
+        length = np.searchsorted(ordered, target, side="right") - start
+        if not length.any():
+            continue
+        rows.append(np.repeat(np.arange(len(first)), length))
+        offsets = np.arange(length.sum()) - np.repeat(np.cumsum(length) - length, length)
+        columns.append(order[np.repeat(start, length) + offsets])
+    if not rows:
+        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
+    return np.concatenate(rows), np.concatenate(columns)
+
+
 def close_contacts(
-    cell: Cell, tolerance: float = 0.6, limit: int = 500
+    cell: Cell, tolerance: float = 0.6, limit: Optional[int] = None
 ) -> List[Tuple[int, int, float]]:
     """(i, j, distance) for atom pairs closer than ``tolerance`` Angstrom.
 
     Overlapping sites mean a doubly-expanded CIF or a disordered site written as
-    several partial atoms.  The pair count is quadratic, so a cell larger than
-    ``limit`` atoms is skipped — a supercell cannot introduce a contact that its
-    parent cell did not already have under the minimum image.
+    several partial atoms.  A cell of more than ``limit`` atoms is skipped when
+    a limit is given.
     """
     atoms = cell.atoms
     count = len(atoms)
-    if count < 2 or count > int(limit):
+    if count < 2 or (limit is not None and count > int(limit)):
         return []
 
     lattice = np.asarray(cell.lattice, dtype=float)
     fract = np.array([atom.fract for atom in atoms], dtype=float)
-    rows, columns = np.triu_indices(count, k=1)
-    delta = fract[rows] - fract[columns]
-    delta -= np.round(delta)
+    rows, columns = _neighbour_pairs(fract, fract, lattice, float(tolerance))
+    once = rows < columns
+    rows, columns = rows[once], columns[once]
+    squared = _image_squared(fract[rows] - fract[columns], lattice, float(tolerance))
 
-    basis = _image_basis(tuple(lattice.flat))
-    best = np.array([_minimum_image_squared(pair, lattice, basis) for pair in delta])
-
-    hits = np.nonzero(best < float(tolerance) ** 2)[0]
     contacts = [
-        (int(rows[index]), int(columns[index]), float(math.sqrt(best[index])))
-        for index in hits
+        (int(rows[index]), int(columns[index]), float(math.sqrt(squared[index])))
+        for index in np.nonzero(squared < float(tolerance) ** 2)[0]
     ]
-    contacts.sort(key=lambda item: item[2])
+    contacts.sort(key=lambda item: (item[2], item[0], item[1]))
     return contacts
 
 
@@ -1607,21 +1976,21 @@ def structure_warnings(cell: Cell) -> List[str]:
             "Swap two of the axes — plane-wave codes reject this."
         )
 
-    if cell.source in ("cif", "cif_viewer"):
-        symbol = str(cell.space_group or "").replace(" ", "").upper()
-        incomplete = symbol not in ("", "P1")
-        if incomplete and cell.symmetry_operations == 0:
+    if cell.incomplete:
+        # A supercell or a slab of it no longer carries the name.
+        known = bool(cell.space_group) and not _is_p1(cell.space_group)
+        group = f"space group {cell.space_group}" if known else "a space group"
+        if cell.symmetry_operations == 0:
             messages.append(
-                f"Symmetry expansion is switched off and the CIF is space group "
-                f"{cell.space_group}, so only the asymmetric unit will be written — "
-                "that is not the full cell."
+                f"Symmetry expansion is switched off and the CIF is of {group}, so only "
+                "the asymmetric unit will be written — that is not the full cell."
             )
-        elif incomplete and cell.symmetry_operations == 1:
+        else:
             messages.append(
-                f"The CIF declares space group {cell.space_group} but lists no symmetry "
-                "operations, so only the asymmetric unit could be read. Use a CIF that "
-                "carries _symmetry_equiv_pos_as_xyz, or install pymatgen so the space "
-                "group can be expanded."
+                f"The CIF declares {group} but lists no symmetry operations, so only the "
+                "asymmetric unit could be read. Use a CIF that carries "
+                "_symmetry_equiv_pos_as_xyz, or install pymatgen so that a "
+                "Hermann-Mauguin space group name can be expanded."
             )
 
     partial = partial_occupancy_sites(cell)
@@ -1641,6 +2010,22 @@ def structure_warnings(cell: Cell) -> List[str]:
             f"{len(contacts)} pair(s) of atoms lie closer than 0.6 A, the closest being "
             f"{cell.atoms[first].label} and {cell.atoms[second].label} at {distance:.3f} A. "
             "That is usually a disordered CIF or a cell that was expanded twice."
+        )
+
+    deuterium = sum(
+        1 for atom in cell.atoms if atom.element == "H" and _DEUTERIUM_LABEL.match(str(atom.label))
+    )
+    if deuterium:
+        messages.append(
+            f"{deuterium} deuterium atom(s) are written as H, with the mass of ordinary "
+            "hydrogen. Energies, forces and structures do not depend on it; for molecular "
+            "dynamics or phonons set the mass (2.014) in the input yourself."
+        )
+
+    if cell.vacancies_dropped:
+        messages.append(
+            f"{cell.vacancies_dropped} site(s) of the CIF are vacancies (Va, Vac), which "
+            "hold no atom, and were left out."
         )
 
     if cell.ghosts_dropped:

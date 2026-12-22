@@ -644,9 +644,10 @@ def test_close_contacts_leaves_a_normal_bond_alone():
     assert cm.close_contacts(cell) == []
 
 
-def test_close_contacts_skips_a_cell_that_is_too_large():
+def test_close_contacts_skips_a_cell_above_a_given_limit():
     atoms = [(f"C{i}", "C", [i / 600.0, 0.0, 0.0], 1.0) for i in range(600)]
-    assert cm.close_contacts(_cell_with(atoms)) == []
+    assert cm.close_contacts(_cell_with(atoms), limit=500) == []
+    assert cm.close_contacts(_cell_with(atoms))
 
 
 def test_partial_occupancy_sites_reports_only_the_disordered_ones():
@@ -998,9 +999,10 @@ def test_symmetry_operation_reads_a_numeric_coefficient():
     assert rotation[0, 0] == pytest.approx(2.0)
 
 
-def test_a_broken_symmetry_row_is_skipped_not_fatal():
+def test_a_broken_symmetry_row_stops_the_read():
     text = CUBIC_CIF.replace("'x, y, z'", "'x, y, z'\n'nonsense'")
-    assert len(cm.parse_cif(text).atoms) == 2
+    with pytest.raises(ValueError, match="nonsense"):
+        cm.parse_cif(text)
 
 
 def test_spacegroup_operations_without_a_symbol():
