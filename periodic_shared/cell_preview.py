@@ -19,7 +19,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-preview"
-SHARED_MODULE_VERSION = "1.5.0"
+SHARED_MODULE_VERSION = "1.6.0"
 
 import base64
 import json

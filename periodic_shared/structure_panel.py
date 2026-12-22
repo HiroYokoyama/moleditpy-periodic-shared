@@ -30,7 +30,7 @@ from html import escape
 from types import SimpleNamespace
 
 SHARED_MODULE_NAME = "periodic-structure-panel"
-SHARED_MODULE_VERSION = "1.5.0"
+SHARED_MODULE_VERSION = "1.6.0"
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer, Signal
