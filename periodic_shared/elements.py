@@ -13,7 +13,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-elements"
-SHARED_MODULE_VERSION = "1.5.0"
+SHARED_MODULE_VERSION = "1.6.0"
 
 from typing import Dict, List, Optional
 
@@ -50,6 +50,8 @@ SYMBOLS: List[str] = [
 ATOMIC_MASS: Dict[str, float] = dict(zip(SYMBOLS, _MASSES))
 for _index, _symbol in enumerate(SYMBOLS, start=1):
     ATOMIC_NUMBER[_symbol] = _index
+# Asked for by the isotope's own symbol; without these it got the default of 1.
+ATOMIC_MASS.update({"D": 2.014, "T": 3.016})
 
 
 #: Cordero covalent radii in Angstrom, copied from the CIF Viewer plugin so the

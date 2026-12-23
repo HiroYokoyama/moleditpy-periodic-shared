@@ -12,6 +12,78 @@ that plugin advances its pin to the new version.
 Bugs that produced wrong results without any visible error are marked
 **Wrong results**, with the versions they affected and what to redo.
 
+## 1.6.0 — 2026-12-23
+
+The findings of a scan of the VASP and CP2K input generators and the Slab
+Builder that lead back to these modules (issue #19).
+
+### Wrong results
+
+Each affects every earlier version unless a version is given.
+
+- **A molecule edited while a generator is open.** A bond, angle or atom moved
+  in the 3D view, or a plugin's optimizer working in place, was ignored: the
+  file kept the old geometry and the next redraw undid the edit. Regenerate
+  inputs written after such an edit.
+- **A crystal opened in a second generator.** A cell recorded on the molecule,
+  or a crystal shown from a CIF or by the Slab Builder, became an isolated
+  cluster in a vacuum box when a generator was opened again or another one was
+  opened. The preview now carries its cell.
+- **Supercell multiplied twice.** A supercell shown in the 3D view was expanded
+  again after the dialog was reopened, in another generator, or in a reloaded
+  project.
+- **Molecule of a closed project.** It stayed in an open dialog and could
+  replace the molecule of the next project.
+- **Ghost atoms.** With one in the molecule, selective dynamics froze the wrong
+  atom.
+- **Preview of a typed-in or recorded cell.** It folded the app's own molecule
+  across the cell faces, removed atoms when reducing to the primitive cell, and
+  overwrote every conformer.
+- **Magnetic CIFs** (`_space_group_symop_magn_operation`, `_centering`) were
+  read as the asymmetric unit only, with no warning. They are expanded now.
+  Magnetic moments are not read.
+- **Reduce to the primitive cell** removed real distortions of up to 0.1 A, such
+  as the octahedral tilt of SrTiO3. The tolerance is 0.02 A now; a cell whose
+  coordinates have only three decimals may stay unreduced.
+- **Unreadable rows.** A symmetry operation that could not be read, or a
+  truncated last atom row, was skipped and atoms went missing. The read stops
+  and shows the row.
+- **The "only the asymmetric unit" warning** was lost in supercells and saved
+  CIFs, and never shown for files that name the group only by number, Hall
+  symbol, full or dotted name.
+- **Mixed sites from the CIF Viewer** lost every element but the main one.
+- **Labels without a type symbol.** HO1 was read as holmium, CD1 as cadmium and
+  Vac1 as vanadium. The chemical formula decides now, and vacancies are left
+  out with a warning.
+- **Reducing a slab** could turn its vacuum from c to a.
+
+### Changed
+
+- Deuterium (D, 2H) is written as H, with a note about the mass.
+- After File > New, or while a project loads, the panel says that no molecule is
+  loaded instead of using the last one.
+
+### Added
+
+- `source_molecule()` and `forget_source_molecule()` on the structure panel, for
+  the dialogs that read a charge or reset with the document.
+- `Cell.incomplete`, `Cell.vacancies_dropped`: what the reader could not supply.
+  Copy a cell with `dataclasses.replace` so that they survive.
+- A Reload button for the CIF file source.
+
+### Fixed
+
+- Overlapping atoms are reported above 500 atoms too.
+- Latin-1 files, files with a byte order mark, unquoted `x, y, z` rows,
+  `loop_ _tag` on one line and dotted cell tags (`_cell.length_a`) are read.
+  mmCIF with Cartesian coordinates is refused with the reason.
+- Dummy sites (`calc_flag dum`) are left out.
+- Large cells no longer freeze the dialog (primitive reduction of 108 atoms: 24 s
+  to 0.1 s), and an unchanged CIF is parsed once.
+- Complete CIF Viewer cells no longer get the asymmetric-unit warning.
+- The first click on "Bonds" takes effect; a stepped repeat is applied without
+  leaving the box; typed-in cells keep 5 decimals for lengths and 3 for angles.
+
 ## 1.5.0 — 2026-12-18
 
 ### Wrong results

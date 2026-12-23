@@ -57,13 +57,15 @@ def test_primitive_reduction_preserves_disordered_species_and_occupancies():
     assert all(atom.occupancy == .5 for atom in primitive.atoms)
 
 
-def test_preview_keeps_double_bond_when_ghost_atom_was_removed():
+def test_preview_keeps_double_bond_and_ghost_atom_left_out_of_the_cell():
+    """The ghost stays in the app: without it a selection is off by one."""
     Chem = pytest.importorskip("rdkit.Chem")
     molecule = Chem.MolFromSmiles("*.C=C")
     molecule.AddConformer(Chem.Conformer(3))
     cell = cm.molecule_to_cell(molecule)
+    assert len(cell.atoms) == 2
     shown = cp.build_molecule(cell, template=molecule)
-    assert shown.GetNumAtoms() == 2
+    assert shown.GetNumAtoms() == 3
     assert shown.GetBondWithIdx(0).GetBondType() == Chem.BondType.DOUBLE
     assert molecule.GetNumAtoms() == 3
 
@@ -77,15 +79,16 @@ def test_preview_rejects_same_count_template_with_different_elements():
     assert [atom.GetSymbol() for atom in shown.GetAtoms()] == ["O", "O"]
 
 
-def test_preview_updates_every_conformer():
+def test_preview_updates_only_the_active_conformer():
     Chem = pytest.importorskip("rdkit.Chem")
     molecule = Chem.MolFromSmiles("C=C")
     for _ in range(2):
         molecule.AddConformer(Chem.Conformer(2), assignId=True)
     cell = cm.molecule_to_cell(molecule)
     shown = cp.build_molecule(cell, template=molecule)
-    for conformer in shown.GetConformers():
-        assert list(conformer.GetAtomPosition(0)) == pytest.approx(cell.atoms[0].cart)
+    first, second = shown.GetConformers()
+    assert list(first.GetAtomPosition(0)) == pytest.approx(cell.atoms[0].cart)
+    assert list(second.GetAtomPosition(0)) == [0.0, 0.0, 0.0]
 
 
 def test_translation_requires_a_bijection():

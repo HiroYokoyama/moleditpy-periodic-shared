@@ -24,13 +24,16 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
+from dataclasses import replace
 from html import escape
 from types import SimpleNamespace
 
 SHARED_MODULE_NAME = "periodic-structure-panel"
-SHARED_MODULE_VERSION = "1.5.0"
+SHARED_MODULE_VERSION = "1.6.0"
 
-from PySide6.QtCore import Qt, Signal
+import numpy as np
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -51,6 +54,7 @@ from PySide6.QtWidgets import (
 
 from . import cell_preview
 from .cell_model import (
+    CELL_PROPERTY,
     Cell,
     cell_from_viewer_structure,
     formula,
@@ -67,6 +71,23 @@ SOURCE_CIF = "CIF file"
 SOURCE_VIEWER = "CIF Viewer panel (currently loaded)"
 SOURCE_MANUAL = "Manual cell (typed in)"
 SOURCES = (SOURCE_MOLECULE, SOURCE_CIF, SOURCE_VIEWER, SOURCE_MANUAL)
+
+#: ``Cell.source`` of the cells made from the open molecule.
+MOLECULE_CELLS = ("molecule", "manual", "molecule_cell")
+
+#: How far (A) a coordinate must move to count as an edit.  RDKit's binary form
+#: rounds to single precision, so undo and project files move atoms slightly.
+MOVED_TOLERANCE = 1e-4
+
+#: What the summary says when the 3D view held a changed supercell or reduced cell.
+UNUSED_EDIT = (
+    "The change made to the supercell or reduced cell in the 3D view is not used. "
+    "Edit the molecule before expanding or reducing it."
+)
+ADOPTED_EDIT = (
+    "The supercell or reduced cell in the 3D view was changed after it was drawn, so it "
+    "is now used as the structure. Check the supercell setting."
+)
 
 #: Suffixes accepted by drag and drop.  mmCIF uses .mmcif or .cif alike.
 CIF_SUFFIXES = (".cif", ".mmcif")
@@ -157,6 +178,33 @@ def accept_drop_as_copy(event) -> bool:
     return True
 
 
+def _atom_symbols(mol) -> list:
+    """Element and label of every atom."""
+    return [
+        (atom.GetSymbol(),
+         atom.GetProp("custom_symbol") if atom.HasProp("custom_symbol") else "")
+        for atom in (mol.GetAtomWithIdx(index) for index in range(mol.GetNumAtoms()))
+    ]
+
+
+def _chemistry(mol) -> tuple:
+    """Charges, radicals and bonds, as far as the molecule can tell them."""
+    try:
+        atoms = [mol.GetAtomWithIdx(index) for index in range(mol.GetNumAtoms())]
+        return (
+            [(atom.GetFormalCharge(), atom.GetNumRadicalElectrons()) for atom in atoms],
+            [(bond.GetBeginAtomIdx(), bond.GetEndAtomIdx(), str(bond.GetBondType()))
+             for bond in mol.GetBonds()],
+        )
+    except (AttributeError, TypeError):
+        return ()
+
+
+def _cell_record(mol) -> str:
+    """The ``moleditpy_cell`` text, which other tools write on the open molecule."""
+    return mol.GetProp(CELL_PROPERTY) if mol.HasProp(CELL_PROPERTY) else ""
+
+
 class StructurePanel(QWidget):
     """Source selector + cell builder.  Emits ``changed`` on every edit."""
 
@@ -170,6 +218,13 @@ class StructurePanel(QWidget):
         self.context = context
         self._last_error = ""
         self._source_molecule_snapshot = None
+        # The snapshot came from a crystal this panel drew, not from the user.
+        self._snapshot_from_crystal = False
+        # Tells this panel's previews from another generator's or project's.
+        self._preview_token = uuid.uuid4().hex
+        self._handed_over = None
+        self._edit_note = ""
+        self._cif_cache = None
         self._preview_actors = []
         self._auto_previewed_key = None
         self.setAcceptDrops(True)
@@ -223,6 +278,10 @@ class StructurePanel(QWidget):
         self.load_button.clicked.connect(self._browse_cif)
         path_row.addWidget(self.cif_edit, 1)
         path_row.addWidget(self.load_button)
+        self.cif_reload_button = QPushButton("Reload")
+        self.cif_reload_button.setToolTip("Read the CIF file again.")
+        self.cif_reload_button.clicked.connect(self._reload_cif)
+        path_row.addWidget(self.cif_reload_button)
         cif_layout.addLayout(path_row)
         source_form.addRow(self.cif_widget)
 
@@ -258,7 +317,7 @@ class StructurePanel(QWidget):
         for column, axis in enumerate("abc"):
             spin = QDoubleSpinBox()
             spin.setRange(0.1, 1000.0)
-            spin.setDecimals(3)
+            spin.setDecimals(5)
             spin.setSingleStep(0.1)
             spin.setValue(10.0)
             spin.setSuffix(" A")
@@ -271,7 +330,7 @@ class StructurePanel(QWidget):
         for column, angle in enumerate(("alpha", "beta", "gamma")):
             spin = QDoubleSpinBox()
             spin.setRange(1.0, 179.0)
-            spin.setDecimals(2)
+            spin.setDecimals(3)
             spin.setSingleStep(1.0)
             spin.setValue(90.0)
             spin.setSuffix(" deg")
@@ -347,12 +406,21 @@ class StructurePanel(QWidget):
             spin.valueChanged.connect(self._emit_changed)
         self.expand_check.toggled.connect(self._emit_changed)
         self.primitive_check.toggled.connect(self._emit_changed)
-        self.bonds_check.toggled.connect(self._emit_changed)
+        # Not toggled: "automatic" counts as checked, so the first click would
+        # say nothing.
+        self.bonds_check.stateChanged.connect(self._emit_changed)
+        # Stepping a repeat spin through intermediate values must not rebuild
+        # the cell at every step (a slow rebuild even makes Qt step the spin
+        # again).  editingFinished alone is not enough either: on macOS a click
+        # on Save takes no focus, so the edit was never committed.  So it is
+        # committed when the edit ends, or after a short pause.
+        self._repeat_timer = QTimer(self)
+        self._repeat_timer.setSingleShot(True)
+        self._repeat_timer.setInterval(300)
+        self._repeat_timer.timeout.connect(self._emit_changed)
         for spin in self.repeat_spins:
-            # Not valueChanged: stepping a repeat spin through intermediate
-            # values would rebuild (and re-preview) the cell at every step.
-            # One emit, when the edit is committed, is enough.
-            spin.editingFinished.connect(self._emit_changed)
+            spin.valueChanged.connect(self._on_repeat_stepped)
+            spin.editingFinished.connect(self._commit_repeats)
 
         self._on_source_changed(self.source_combo.currentText())
         self._on_padding_mode_changed(False)
@@ -401,11 +469,23 @@ class StructurePanel(QWidget):
         repeats = settings.get("supercell") or [1, 1, 1]
         for spin, value in zip(self.repeat_spins, repeats):
             spin.setValue(max(1, int(value)))
+        # Restoring settings is not an edit to commit later.
+        self._repeat_timer.stop()
 
     # -- cell -------------------------------------------------------------
 
     def build_cell(self) -> Cell:
         """Build the cell for the current settings.  Raises ValueError on failure."""
+        cell = self._unreduced_cell()
+        if self.primitive_check.isChecked():
+            # Reduce first: a supercell of the primitive cell is what the user
+            # asked for, and reducing afterwards would just undo it.
+            cell = primitive_cell(cell)
+        return make_supercell(cell, [spin.value() for spin in self.repeat_spins])
+
+    def _unreduced_cell(self) -> Cell:
+        """The cell of the chosen source, before reduction and repeats."""
+        self._edit_note = ""
         source = self.source_combo.currentText()
         if source == SOURCE_VIEWER:
             dock = self.get_cif_viewer() if self.get_cif_viewer is not None else None
@@ -424,7 +504,7 @@ class StructurePanel(QWidget):
                 raise ValueError("Choose a CIF file first.")
             if not os.path.isfile(path):
                 raise ValueError(f"CIF file not found:\n{path}")
-            cell = parse_cif_file(path, expand=self.expand_check.isChecked())
+            cell = self._read_cif(path)
         elif source == SOURCE_MANUAL:
             mol = self._source_molecule()
             if mol is None:
@@ -444,11 +524,24 @@ class StructurePanel(QWidget):
                     padding=self.padding(),
                     cubic=self.cubic_check.isChecked() and not self.per_axis_check.isChecked(),
                 )
-        if self.primitive_check.isChecked():
-            # Reduce first: a supercell of the primitive cell is what the user
-            # asked for, and reducing afterwards would just undo it.
-            cell = primitive_cell(cell)
-        return make_supercell(cell, [spin.value() for spin in self.repeat_spins])
+        return cell
+
+    def _read_cif(self, path: str) -> Cell:
+        """The cell in a CIF, read again only when the file or the toggle changed."""
+        stat = os.stat(path)
+        expand = self.expand_check.isChecked()
+        key = (path, stat.st_mtime_ns, stat.st_size, expand)
+        if self._cif_cache is None or self._cif_cache[0] != key:
+            self._cif_cache = (key, parse_cif_file(path, expand=expand))
+        cell = self._cif_cache[1]
+        # Fresh arrays every time: a caller changing its cell must not change
+        # the next one.
+        return replace(
+            cell,
+            lattice=cell.lattice.copy(),
+            atoms=tuple(replace(atom, fract=atom.fract.copy(), cart=atom.cart.copy())
+                        for atom in cell.atoms),
+        )
 
     def refresh_summary(self, cell=None, error: str = "") -> None:
         if error:
@@ -474,6 +567,10 @@ class StructurePanel(QWidget):
             f"a={a:.4f} b={b:.4f} c={c:.4f} A, "
             f"alpha={alpha:.2f} beta={beta:.2f} gamma={gamma:.2f} deg, "
             f"V={cell.volume:.2f} A<sup>3</sup>"
+            + (
+                f"<br><b>{self._edit_note}</b>"
+                if self._edit_note and cell.source in MOLECULE_CELLS else ""
+            )
         )
 
     # -- drag and drop ----------------------------------------------------
@@ -484,7 +581,7 @@ class StructurePanel(QWidget):
         Handing it back to the preview keeps the double bonds, aromaticity and
         charges the user drew; a rebuilt molecule would show single bonds only.
         """
-        if cell is None or cell.source not in ("molecule", "manual", "molecule_cell") or self.get_molecule is None:
+        if cell is None or cell.source not in MOLECULE_CELLS or self.get_molecule is None:
             return None
         try:
             molecule = self._source_molecule()
@@ -513,10 +610,19 @@ class StructurePanel(QWidget):
         """Point the panel at a CIF, switching the source over to match.
 
         Dropping a file is a request to use it, so leaving the source on
-        "current molecule" would silently ignore the drop.
+        "current molecule" would silently ignore the drop.  The same path again
+        reads the file again: it may have been rewritten since.
         """
-        self.source_combo.setCurrentText(SOURCE_CIF)
+        self._cif_cache = None
+        self._auto_previewed_key = None
+        # One signal, once both are set: the old path must not be read first.
+        self.cif_edit.blockSignals(True)
         self.cif_edit.setText(str(path))
+        self.cif_edit.blockSignals(False)
+        if self.source_combo.currentText() == SOURCE_CIF:
+            self._emit_changed()
+        else:
+            self.source_combo.setCurrentText(SOURCE_CIF)
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt naming
         """Drops land on this panel only, not on the whole dialog."""
@@ -547,15 +653,45 @@ class StructurePanel(QWidget):
         """
         try:
             cell = self.build_cell()
-            self._preview_actors = cell_preview.show_cell(
-                self.context, cell, self._preview_actors,
-                show_bonds=self.bond_choice(), template=self.source_template(cell),
-            )
+            template = self.source_template(cell)
+            self._show(cell, template)
         except (ValueError, OSError, AttributeError, ImportError, RuntimeError) as exc:
             QMessageBox.warning(self, "3D preview", str(exc))
             return
         self._auto_previewed_key = None
+        if self._cuts_molecule(cell, template):
+            # Asked for, so the next settings change leaves it on screen.
+            self._auto_previewed_key = self._preview_key(cell)
         self.previewed.emit()
+
+    def _show(self, cell, template) -> None:
+        """Hand the cell to the host, marked as this panel's, and remember it."""
+        # Read for a crystal too: the preview is about to replace the user's
+        # molecule in the app, and this is the last chance to remember it.
+        source = self._source_molecule()
+        if cell.source not in MOLECULE_CELLS:
+            source = None
+        try:
+            self._preview_actors = cell_preview.show_cell(
+                self.context, cell, self._preview_actors,
+                show_bonds=self.bond_choice(), template=template,
+                mark=self._preview_token, source=source,
+            )
+        finally:
+            # Also when drawing failed: the host may hold the molecule already.
+            self._remember_handover(cell, source)
+
+    def _cuts_molecule(self, cell, template) -> bool:
+        """True when the cell holds only part of the open molecule."""
+        return (template is not None and cell.ghosts_dropped + len(cell.atoms)
+                < template.GetNumAtoms())
+
+    def _preview_key(self, cell) -> tuple:
+        return (cell.name, cell.source,
+                tuple(float(v) for row in cell.lattice for v in row),
+                tuple((atom.element, atom.occupancy, tuple(float(v) for v in atom.cart))
+                      for atom in cell.atoms),
+                self.bond_choice())
 
     def auto_preview(self, cell) -> None:
         """Show a newly loaded crystal without being asked.
@@ -566,25 +702,26 @@ class StructurePanel(QWidget):
         """
         if cell is None or not self.auto_preview_check.isChecked():
             return
-        if any(spin.value() > 1 for spin in self.repeat_spins):
+        if self._is_expanded():
             # A supercell expansion is drawn only on request ("Show in 3D
             # view"). Auto-drawing it would hand the expanded molecule to
             # the host as its current molecule on every repeat edit.
             return
         # A molecule wrapped in a vacuum box is shown too: its boundary is
         # exactly what the padding settings are there to control.
-        key = (cell.name, cell.source,
-               tuple(float(v) for row in cell.lattice for v in row),
-               tuple((atom.element, atom.occupancy, tuple(float(v) for v in atom.cart))
-                     for atom in cell.atoms),
-               self.bond_choice())
+        key = self._preview_key(cell)
         if key == self._auto_previewed_key:
             return
         try:
-            self._preview_actors = cell_preview.show_cell(
-                self.context, cell, self._preview_actors,
-                show_bonds=self.bond_choice(), template=self.source_template(cell),
-            )
+            template = self.source_template(cell)
+            if self._cuts_molecule(cell, template):
+                # Reducing the open molecule's cell must not remove its atoms
+                # from the app: keep them all and draw the smaller box.
+                self._show(self._unreduced_cell(), template)
+                self._preview_actors = cell_preview.draw_cell_box(
+                    self.context, cell, self._preview_actors)
+            else:
+                self._show(cell, template)
             self._auto_previewed_key = key
         except (ValueError, OSError, AttributeError, ImportError, RuntimeError) as exc:
             logging.debug("Automatic 3D preview skipped: %s", exc)
@@ -606,18 +743,46 @@ class StructurePanel(QWidget):
         except Exception:
             return False
 
+    def source_molecule(self):
+        """The molecule the molecule and manual sources build from, or None.
+
+        Not always the host's current molecule, which may be a preview: read
+        charges and the like from this one.
+        """
+        return self._source_molecule()
+
+    def forget_source_molecule(self) -> None:
+        """Drop the remembered molecule: the document was closed or replaced."""
+        self._source_molecule_snapshot = None
+        self._snapshot_from_crystal = False
+        self._handed_over = None
+        self._edit_note = ""
+        self._auto_previewed_key = None
+
     def _source_molecule(self):
         """The molecule to build a cell from, for the molecule/manual sources.
 
         The 3D preview hands the host a molecule built from the cell by
         assigning ``context.current_molecule`` -- for a supercell that is the
-        *expanded* structure. Building the next cell from it would multiply
+        *expanded* structure.  Building the next cell from it would multiply
         an already-expanded cell again on every edit (3 atoms at 2x2x2 grew
-        24 -> 192 -> 1536 -> ... that way). Preview molecules are marked by
-        :func:`cell_preview.build_molecule`; when the live molecule is one,
-        fall back to the last real molecule seen, and remember every real
-        molecule the host hands over so a genuinely new one takes over.
+        24 -> 192 -> 1536 -> ... that way).  Preview molecules are marked, with
+        this panel's token when it drew them.  In order:
+
+        - no molecule: there is no source, and nothing is remembered;
+        - an unmarked molecule is the user's own, and is remembered;
+        - this panel's preview, as it was handed over: the remembered molecule;
+        - a preview carrying the molecule it was expanded or reduced from: that
+          molecule, also in a new dialog, another generator or a reloaded
+          project (:func:`cell_preview.store_source_molecule` says why it wins
+          over the cell recorded on the preview), unless the drawn atoms were
+          changed while no dialog followed them: then those atoms;
+        - this panel's preview, changed since (atoms moved in the 3D view, a
+          plugin's optimizer, another recorded cell): the changed molecule is
+          the new source;
+        - any other preview is taken as it stands, with its recorded cell.
         """
+        self._edit_note = ""
         if self.get_molecule is None:
             return self._source_molecule_snapshot
         try:
@@ -625,13 +790,108 @@ class StructurePanel(QWidget):
         except Exception:
             return self._source_molecule_snapshot
         if mol is None:
-            return self._source_molecule_snapshot
+            self.forget_source_molecule()
+            return None
         if self._is_preview_molecule(mol):
-            if self._source_molecule_snapshot is not None:
+            shown = self._handed_over if self._is_own_preview(mol) else None
+            edited = shown is not None and not self._as_handed_over(mol, shown)
+            if shown is not None and not edited and self._source_molecule_snapshot is not None:
                 return self._source_molecule_snapshot
-            return mol
+            stored = cell_preview.stored_source_molecule(mol)
+            if stored is not None and shown is None and cell_preview.drawn_atoms_changed(mol):
+                # Changed while no dialog followed it. Going back to the stored
+                # molecule would draw over the user's work.
+                self._edit_note = ADOPTED_EDIT
+            elif stored is not None:
+                # What was changed is a supercell, and there is no way back from
+                # it to the molecule, so say that the change is not used.
+                self._edit_note = UNUSED_EDIT if edited and shown.partial else ""
+                self._source_molecule_snapshot = stored
+                self._snapshot_from_crystal = False
+                return stored
+            if edited:
+                # A supercell without its stored source is an earlier preview,
+                # brought back by undo.
+                partial = shown.partial and not shown.stored
+                if not (partial or (shown.expanded and self._is_expanded())):
+                    return self._adopt_edited(mol, shown)
+                if self._source_molecule_snapshot is not None:
+                    self._edit_note = UNUSED_EDIT
+                    return self._source_molecule_snapshot
+            self._snapshot_from_crystal = shown is not None and shown.crystal
+        else:
+            self._snapshot_from_crystal = False
         self._source_molecule_snapshot = mol
         return mol
+
+    def _is_own_preview(self, mol) -> bool:
+        try:
+            return mol.GetProp(cell_preview.PREVIEW_MOLECULE_PROP) == self._preview_token
+        except Exception:
+            return False
+
+    def _is_expanded(self) -> bool:
+        return any(spin.value() > 1 for spin in self.repeat_spins)
+
+    def _remember_handover(self, cell, source) -> None:
+        """Note what the host now holds, to tell an edited preview from our own."""
+        try:
+            mol = getattr(self.context, "current_molecule", None)
+            if mol is None or not self._is_own_preview(mol):
+                return
+            crystal = cell.source not in MOLECULE_CELLS
+            self._handed_over = SimpleNamespace(
+                crystal=crystal,
+                expanded=crystal and self._is_expanded(),
+                # A supercell or a reduced cell of the user's molecule.
+                partial=not crystal and not cell_preview.holds_whole_molecule(cell, source),
+                stored=bool(mol.HasProp(cell_preview.PREVIEW_SOURCE_PROP)),
+            )
+            self._note_state(mol, self._handed_over)
+        except Exception as exc:  # pragma: no cover - host molecule guard
+            logging.debug("Could not remember the preview molecule: %s", exc)
+            self._handed_over = None
+            return
+        if crystal and self._snapshot_from_crystal:
+            # The next crystal replaces the last one, not the user's molecule.
+            self._source_molecule_snapshot = None
+            self._snapshot_from_crystal = False
+
+    @staticmethod
+    def _note_state(mol, shown) -> None:
+        shown.symbols = _atom_symbols(mol)
+        shown.positions = cell_preview.conformer_positions(mol)
+        shown.chemistry = _chemistry(mol)
+        shown.record = _cell_record(mol)
+
+    @staticmethod
+    def _as_handed_over(mol, shown) -> bool:
+        """True while the host's preview still is what this panel gave it."""
+        try:
+            if _atom_symbols(mol) != shown.symbols or _cell_record(mol) != shown.record:
+                return False
+            moved = np.abs(cell_preview.conformer_positions(mol) - shown.positions)
+            if moved.size and not moved.max() <= MOVED_TOLERANCE:
+                return False
+            # A crystal has no chemistry of its own, and the host may add some
+            # (radicals, when it sanitises the bare atoms).
+            return shown.crystal or shown.partial or _chemistry(mol) == shown.chemistry
+        except Exception as exc:
+            logging.debug("Could not compare the preview molecule: %s", exc)
+            return True
+
+    def _adopt_edited(self, mol, shown):
+        """Take the changed preview as the new source molecule."""
+        try:
+            source = cell_preview.clean_molecule_copy(mol)
+            self._note_state(mol, shown)
+            shown.partial = False
+        except Exception as exc:  # pragma: no cover - host molecule guard
+            logging.debug("Could not copy the changed preview: %s", exc)
+            return mol
+        self._source_molecule_snapshot = source
+        self._snapshot_from_crystal = shown.crystal
+        return source
 
     def manual_lengths(self):
         return tuple(spin.value() for spin in self.manual_length_spins)
@@ -667,7 +927,23 @@ class StructurePanel(QWidget):
             self, "Open CIF", self.cif_edit.text(), "CIF files (*.cif);;All files (*)"
         )
         if path:
-            self.cif_edit.setText(path)
+            self.load_cif_path(path)
+
+    def _reload_cif(self, *_args) -> None:
+        self.load_cif_path(self.cif_edit.text())
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt naming
+        # A closed dialog must not draw into the app a moment later.
+        if not self.window().isVisible():
+            self._repeat_timer.stop()
+        super().hideEvent(event)
+
+    def _on_repeat_stepped(self, *_args) -> None:
+        self._repeat_timer.start()
+
+    def _commit_repeats(self) -> None:
+        self._repeat_timer.stop()
+        self._emit_changed()
 
     def _emit_changed(self, *_args) -> None:
         self.changed.emit()
