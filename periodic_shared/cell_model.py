@@ -16,7 +16,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-model"
-SHARED_MODULE_VERSION = "1.6.0"
+SHARED_MODULE_VERSION = "1.6.1"
 
 from dataclasses import dataclass, replace
 from collections import Counter
@@ -1228,6 +1228,37 @@ def cell_record_version_ok(payload) -> bool:
     return type(version) is int and version == CELL_RECORD_VERSION
 
 
+#: What the CIF says about a site, kept on the atoms of a previewed crystal.
+OCCUPANCY_PROPERTY = "moleditpy_occupancy"
+SITE_LABEL_PROPERTY = "moleditpy_site_label"
+
+
+def cell_record_notes(cell: Cell) -> dict:
+    """The optional record keys for what a reader could not tell from the atoms."""
+    notes = {}
+    if cell.incomplete:
+        notes["incomplete"] = True
+        if cell.symmetry_operations == 0:
+            notes["expansion_off"] = True
+    if cell.vacancies_dropped:
+        notes["vacancies"] = int(cell.vacancies_dropped)
+    return notes
+
+
+def _recorded_site(atom, label, element):
+    """(label, occupancy) of an atom, as far as a preview noted them on it."""
+    occupancy = 1.0
+    try:
+        if atom.HasProp(OCCUPANCY_PROPERTY):
+            value = float(atom.GetProp(OCCUPANCY_PROPERTY))
+            occupancy = value if 0.0 < value < 1.0 else 1.0
+        if element == "H" and atom.HasProp(SITE_LABEL_PROPERTY):
+            label = atom.GetProp(SITE_LABEL_PROPERTY)
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        pass
+    return label, occupancy
+
+
 def cell_from_property(mol):
     """The ``moleditpy_cell`` record on a molecule, or None.
 
@@ -1269,6 +1300,11 @@ def cell_from_property(mol):
     return lattice, origin, tuple(bool(flag) for flag in flags)
 
 
+def is_deuterium(atom: CellAtom) -> bool:
+    """True for a hydrogen whose label says D."""
+    return atom.element == "H" and bool(_DEUTERIUM_LABEL.match(str(atom.label)))
+
+
 def molecule_cell_from_property(mol, name: str = "molecule") -> Optional[Cell]:
     """The cell recorded on the molecule itself, or None when there is none.
 
@@ -1289,13 +1325,20 @@ def molecule_cell_from_property(mol, name: str = "molecule") -> Optional[Cell]:
     fract = wrap_fractional(
         cartesian_to_fractional(np.asarray(coords, dtype=float) - origin, lattice)
     )
+    sites = [
+        _recorded_site(mol.GetAtomWithIdx(int(source)), label, normalize_element(element))
+        for source, label, element in zip(indices, labels, elements)
+    ]
+    # cell_from_property has validated it.
+    payload = json.loads(mol.GetProp(CELL_PROPERTY))
+    vacancies = payload.get("vacancies", 0)
     atoms = tuple(
         CellAtom(
-            label=labels[index],
+            label=sites[index][0],
             element=normalize_element(elements[index]),
             fract=fract[index],
             cart=fractional_to_cartesian(fract[index], lattice),
-            occupancy=1.0,
+            occupancy=sites[index][1],
             source_index=int(indices[index]),
         )
         for index in range(len(fract))
@@ -1309,7 +1352,10 @@ def molecule_cell_from_property(mol, name: str = "molecule") -> Optional[Cell]:
         atoms=atoms,
         space_group="P 1",
         source="molecule_cell",
+        symmetry_operations=0 if payload.get("expansion_off") is True else 1,
         ghosts_dropped=int(dropped),
+        vacancies_dropped=vacancies if type(vacancies) is int and vacancies > 0 else 0,
+        incomplete=payload.get("incomplete") is True,
     )
 
 
@@ -2035,9 +2081,7 @@ def structure_warnings(cell: Cell) -> List[str]:
             "That is usually a disordered CIF or a cell that was expanded twice."
         )
 
-    deuterium = sum(
-        1 for atom in cell.atoms if atom.element == "H" and _DEUTERIUM_LABEL.match(str(atom.label))
-    )
+    deuterium = sum(1 for atom in cell.atoms if is_deuterium(atom))
     if deuterium:
         messages.append(
             f"{deuterium} deuterium atom(s) are written as H, with the mass of ordinary "

@@ -14,7 +14,7 @@ from periodic_shared import cell_preview as cp  # noqa: E402
 
 def test_shared_module_identity():
     assert cp.SHARED_MODULE_NAME == "periodic-cell-preview"
-    assert cp.SHARED_MODULE_VERSION == "1.6.0"
+    assert cp.SHARED_MODULE_VERSION == "1.6.1"
 
 
 class FakePlotter:
@@ -494,3 +494,60 @@ def test_a_template_that_cannot_be_copied_is_ignored(cell):
             raise RuntimeError("gone")
 
     assert cp.build_molecule(cell, template=Hostile()).GetNumAtoms() == len(cell.atoms)
+
+
+def _seen_by_the_next_reader(cell):
+    from rdkit import Chem
+
+    return cm.molecule_cell_from_property(Chem.Mol(cp.build_molecule(cell)))
+
+
+def _crystal(atoms=(("Na1", "Na", 1.0), ("Cl1", "Cl", 1.0)), **values):
+    lattice = np.eye(3) * 5.64
+    sites = tuple(
+        cm.CellAtom(label=label, element=element, fract=np.full(3, index / 2),
+                    cart=np.full(3, index / 2) @ lattice, occupancy=occupancy)
+        for index, (label, element, occupancy) in enumerate(atoms)
+    )
+    return cm.Cell(name="x", lengths=(5.64,) * 3, angles=(90.0,) * 3, lattice=lattice,
+                   atoms=sites, **values)
+
+
+@pytest.mark.parametrize("operations, words", [(1, "no symmetry operations"),
+                                               (0, "expansion is switched off")])
+def test_the_next_reader_knows_the_crystal_is_incomplete(operations, words):
+    pytest.importorskip("rdkit")
+    cell = _seen_by_the_next_reader(
+        _crystal(space_group="F m -3 m", symmetry_operations=operations, incomplete=True))
+    assert cell.incomplete
+    assert any(words in message for message in cm.structure_warnings(cell))
+    again = _seen_by_the_next_reader(cell)
+    assert again.incomplete and again.symmetry_operations == operations
+
+
+def test_the_next_reader_knows_partial_sites_vacancies_and_deuterium():
+    pytest.importorskip("rdkit")
+    first = _crystal((("Fe1", "Fe", 0.5), ("D1", "H", 1.0)), vacancies_dropped=2)
+    cell = _seen_by_the_next_reader(first)
+    assert [atom.occupancy for atom in cell.atoms] == [0.5, 1.0]
+    assert cell.vacancies_dropped == 2
+    assert cm.structure_warnings(cell) == cm.structure_warnings(first)
+
+
+def test_a_complete_crystal_carries_no_notes():
+    pytest.importorskip("rdkit")
+    cell = _seen_by_the_next_reader(_crystal(space_group="P 1"))
+    assert cm.structure_warnings(cell) == []
+    assert not cell.incomplete and cell.symmetry_operations == 1
+
+
+def test_odd_notes_in_a_record_are_ignored():
+    Chem = pytest.importorskip("rdkit.Chem")
+    import json
+
+    mol = Chem.Mol(cp.build_molecule(_crystal()))
+    payload = json.loads(mol.GetProp(cm.CELL_PROPERTY))
+    payload.update(incomplete="yes", vacancies="many", expansion_off=1)
+    mol.SetProp(cm.CELL_PROPERTY, json.dumps(payload))
+    cell = cm.molecule_cell_from_property(mol)
+    assert (cell.incomplete, cell.vacancies_dropped, cell.symmetry_operations) == (False, 0, 1)

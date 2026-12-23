@@ -1,4 +1,4 @@
-"""Regressions fixed in 1.6.0: CIF symmetry, lost warnings, primitive reduction."""
+"""Regressions fixed in 1.6.1: CIF symmetry, lost warnings, primitive reduction."""
 
 import time
 from types import SimpleNamespace
