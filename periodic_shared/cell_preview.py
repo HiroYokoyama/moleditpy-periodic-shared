@@ -19,7 +19,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-preview"
-SHARED_MODULE_VERSION = "1.6.0"
+SHARED_MODULE_VERSION = "1.6.1"
 
 import base64
 import json
@@ -28,7 +28,15 @@ from typing import List, Optional, Sequence
 
 import numpy as np
 
-from .cell_model import CELL_PROPERTY, CELL_RECORD_VERSION, cell_from_property
+from .cell_model import (
+    CELL_PROPERTY,
+    CELL_RECORD_VERSION,
+    OCCUPANCY_PROPERTY,
+    SITE_LABEL_PROPERTY,
+    cell_from_property,
+    cell_record_notes,
+    is_deuterium,
+)
 from .elements import bond_cutoff
 
 #: Actor names are namespaced so clearing never touches another plugin's overlay.
@@ -170,6 +178,7 @@ def _record_cell(molecule, cell, shift=None) -> None:
                 "lattice": [[float(value) for value in row] for row in cell.lattice],
                 "origin": [0.0, 0.0, 0.0],
                 "pbc": [True, True, True],
+                **cell_record_notes(cell),
             }))
         elif shift is None:
             if molecule.HasProp(CELL_PROPERTY):
@@ -385,10 +394,15 @@ def build_molecule(cell, bonds: Optional[Sequence] = None, template=None):
     editable = Chem.RWMol()
     for atom in atoms:
         try:
-            editable.AddAtom(Chem.Atom(str(atom.element)))
+            drawn = Chem.Atom(str(atom.element))
         except RuntimeError:
             # A placeholder element the CIF invented; show it as a dummy atom.
-            editable.AddAtom(Chem.Atom(0))
+            drawn = Chem.Atom(0)
+        if atom.occupancy is not None and atom.occupancy < 1.0:
+            drawn.SetProp(OCCUPANCY_PROPERTY, repr(float(atom.occupancy)))
+        if is_deuterium(atom):
+            drawn.SetProp(SITE_LABEL_PROPERTY, str(atom.label))
+        editable.AddAtom(drawn)
 
     for left, right in bonds or ():
         editable.AddBond(int(left), int(right), Chem.BondType.SINGLE)

@@ -1,4 +1,4 @@
-"""Cases found while reviewing the 1.6.0 changes: files that stopped loading and
+"""Cases found while reviewing the 1.6.1 changes: files that stopped loading and
 previews that several tools change in turn."""
 
 import os

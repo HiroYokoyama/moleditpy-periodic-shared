@@ -91,7 +91,7 @@ update the pinned version in the test, and commit the submodule pointer.
 
 ## Version and release workflow
 
-All shared modules use one repository version (currently **1.6.0**).
+All shared modules use one repository version (currently **1.6.1**).
 Keep `VERSION`, `periodic_shared.__version__`, and every
 `SHARED_MODULE_VERSION` identical. Releases use annotated `v<version>` tags;
 pushing one runs the release workflow, which publishes
@@ -148,6 +148,9 @@ The periodic plugins record a molecule's cell as the RDKit molecule property
 | `lattice` | The three cell vectors in Angstrom, as rows. Must be finite and not degenerate. |
 | `origin` | Optional. The corner the cell starts from, in Angstrom. Defaults to zero. |
 | `pbc` | The periodic directions, three booleans. |
+| `incomplete` | Optional. `true` when only the asymmetric unit was read. |
+| `expansion_off` | Optional. `true` when that is because the user switched the expansion off. |
+| `vacancies` | Optional. Number of vacancy sites of the CIF that were left out. |
 
 Rules for version 1:
 

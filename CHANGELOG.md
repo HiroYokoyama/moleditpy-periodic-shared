@@ -12,6 +12,18 @@ that plugin advances its pin to the new version.
 Bugs that produced wrong results without any visible error are marked
 **Wrong results**, with the versions they affected and what to redo.
 
+## 1.6.1 — 2026-12-23
+
+### Wrong results
+
+- A crystal of which only the asymmetric unit could be read lost its warning
+  when it was shown in 3D and read from there by another generator: its few
+  atoms were written as the whole cell. The preview now records this, and the
+  next reader warns as the first one did. Affects 1.6.0; earlier versions read
+  the previewed crystal as an isolated cluster.
+- In the same way, partially occupied sites, vacancies and deuterium keep their
+  warnings.
+
 ## 1.6.0 — 2026-12-23
 
 The findings of a scan of the VASP and CP2K input generators and the Slab
