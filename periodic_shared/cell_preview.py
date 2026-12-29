@@ -19,7 +19,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-preview"
-SHARED_MODULE_VERSION = "1.6.1"
+SHARED_MODULE_VERSION = "1.6.2"
 
 import base64
 import json
@@ -49,6 +49,9 @@ ACTOR_PREFIX = "periodic_cell_preview"
 #: Its value names the panel that drew the preview, or "1" when nobody did.
 PREVIEW_MOLECULE_PROP = "_moleditpy_periodic_preview"
 
+#: The host's own mark of a molecule whose bonds come from the distances alone.
+UNKNOWN_BONDS_PROP = "_xyz_skip_checks"
+
 #: The molecule a supercell or a reduced cell was made from, as base64 of
 #: RDKit's binary form.  A string property, because the host pickles private
 #: properties into undo states and project files.
@@ -59,6 +62,25 @@ PREVIEW_SOURCE_PROP = "_moleditpy_periodic_source"
 PREVIEW_DRAWN_PROP = "_moleditpy_periodic_drawn"
 
 _PRIVATE_PROPS = (PREVIEW_MOLECULE_PROP, PREVIEW_SOURCE_PROP, PREVIEW_DRAWN_PROP)
+
+
+def _share_bond_knowledge(context, main_window, molecule) -> None:
+    """Tell the host whether the bond orders of ``molecule`` are unknown.
+
+    The host then offers no 3D optimization, as for an XYZ file read without them.
+    A molecule without the mark only takes back what a marked one before it set.
+    """
+    window = main_window
+    if window is None and hasattr(context, "get_main_window"):
+        window = context.get_main_window()
+    if window is None:
+        return
+    if molecule.HasProp(UNKNOWN_BONDS_PROP):
+        window.is_xyz_derived = True
+        return
+    before = getattr(context, "current_molecule", None)
+    if before is not None and before.HasProp(UNKNOWN_BONDS_PROP):
+        window.is_xyz_derived = False
 
 
 def _mark_preview_molecule(molecule, mark: str = "1"):
@@ -427,6 +449,7 @@ def build_molecule(cell, bonds: Optional[Sequence] = None, template=None):
         x, y, z = (float(value) for value in atom.cart)
         conformer.SetAtomPosition(index, Point3D(x, y, z))
     molecule.AddConformer(conformer, assignId=True)
+    molecule.SetIntProp(UNKNOWN_BONDS_PROP, 1)
     _record_cell(molecule, cell)
     return _mark_preview_molecule(molecule)
 
@@ -573,6 +596,7 @@ def show_cell(
         # Assigning current_molecule (rather than calling draw_molecule_3d)
         # keeps the host's own record in step, so later style changes redraw
         # this structure instead of the previous one.
+        _share_bond_knowledge(context, main_window, molecule)
         context.current_molecule = molecule
     else:
         window = main_window
