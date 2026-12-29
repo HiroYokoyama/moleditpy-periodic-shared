@@ -16,7 +16,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-model"
-SHARED_MODULE_VERSION = "1.6.2"
+SHARED_MODULE_VERSION = "1.6.3"
 
 from dataclasses import dataclass, replace
 from collections import Counter

@@ -12,6 +12,13 @@ that plugin advances its pin to the new version.
 Bugs that produced wrong results without any visible error are marked
 **Wrong results**, with the versions they affected and what to redo.
 
+## 1.6.3 — 2026-12-29
+
+### Fixed
+
+- The Optimize 3D button follows a preview that is shown while MoleditPy is already
+  in the 3D view; with 1.6.2 it changed only on the next entry into that view.
+
 ## 1.6.2 — 2026-12-29
 
 ### Fixed
