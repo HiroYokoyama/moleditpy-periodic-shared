@@ -19,7 +19,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-cell-preview"
-SHARED_MODULE_VERSION = "1.6.2"
+SHARED_MODULE_VERSION = "1.6.3"
 
 import base64
 import json
@@ -64,23 +64,26 @@ PREVIEW_DRAWN_PROP = "_moleditpy_periodic_drawn"
 _PRIVATE_PROPS = (PREVIEW_MOLECULE_PROP, PREVIEW_SOURCE_PROP, PREVIEW_DRAWN_PROP)
 
 
-def _share_bond_knowledge(context, main_window, molecule) -> None:
+def _share_bond_knowledge(context, main_window, molecule) -> bool:
     """Tell the host whether the bond orders of ``molecule`` are unknown.
 
     The host then offers no 3D optimization, as for an XYZ file read without them.
     A molecule without the mark only takes back what a marked one before it set.
+    Returns whether the host's flag changed.
     """
     window = main_window
     if window is None and hasattr(context, "get_main_window"):
         window = context.get_main_window()
     if window is None:
-        return
-    if molecule.HasProp(UNKNOWN_BONDS_PROP):
-        window.is_xyz_derived = True
-        return
-    before = getattr(context, "current_molecule", None)
-    if before is not None and before.HasProp(UNKNOWN_BONDS_PROP):
-        window.is_xyz_derived = False
+        return False
+    known = getattr(window, "is_xyz_derived", False)
+    unknown = molecule.HasProp(UNKNOWN_BONDS_PROP)
+    if not unknown:
+        before = getattr(context, "current_molecule", None)
+        if before is None or not before.HasProp(UNKNOWN_BONDS_PROP):
+            return False
+    window.is_xyz_derived = bool(unknown)
+    return known != window.is_xyz_derived
 
 
 def _mark_preview_molecule(molecule, mark: str = "1"):
@@ -596,8 +599,11 @@ def show_cell(
         # Assigning current_molecule (rather than calling draw_molecule_3d)
         # keeps the host's own record in step, so later style changes redraw
         # this structure instead of the previous one.
-        _share_bond_knowledge(context, main_window, molecule)
+        changed = _share_bond_knowledge(context, main_window, molecule)
         context.current_molecule = molecule
+        if changed and hasattr(context, "set_3d_features_enabled"):
+            # The host reads the flag only when it sets its buttons.
+            context.set_3d_features_enabled(True)
     else:
         window = main_window
         if window is None and context is not None and hasattr(context, "get_main_window"):

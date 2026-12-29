@@ -23,9 +23,13 @@ class Context:
             render=lambda: None,
         )
         self.flag_on_entry = None
+        self.buttons = []
 
     def get_main_window(self):
         return self.window
+
+    def set_3d_features_enabled(self, enabled):
+        self.buttons.append((enabled, self.window.is_xyz_derived))
 
     def enter_3d_viewer_mode(self):
         self.flag_on_entry = self.window.is_xyz_derived
@@ -67,6 +71,8 @@ def test_the_mark_goes_with_the_preview_that_set_it(cell, ethene):
     assert context.window.is_xyz_derived is True
     cp.show_cell(context, cell, template=ethene)
     assert context.window.is_xyz_derived is False
+    cp.show_cell(context, cell, template=ethene)
+    assert context.buttons == [(True, True), (True, False)]  # only on a change
 
 
 def test_a_flag_set_by_another_reader_stays(cell, ethene):

@@ -13,7 +13,7 @@ submodule.
 from __future__ import annotations
 
 SHARED_MODULE_NAME = "periodic-elements"
-SHARED_MODULE_VERSION = "1.6.2"
+SHARED_MODULE_VERSION = "1.6.3"
 
 from typing import Dict, List, Optional
 
