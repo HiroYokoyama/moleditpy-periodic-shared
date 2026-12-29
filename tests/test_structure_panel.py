@@ -23,9 +23,9 @@ from test_cell_model import CUBIC_CIF, _FakeMol  # noqa: E402
 @pytest.mark.parametrize(
     "module,name,version",
     [
-        (cm, "periodic-cell-model", "1.6.1"),
-        (sp, "periodic-structure-panel", "1.6.1"),
-        (__import__("periodic_shared.elements", fromlist=["x"]), "periodic-elements", "1.6.1"),
+        (cm, "periodic-cell-model", "1.6.2"),
+        (sp, "periodic-structure-panel", "1.6.2"),
+        (__import__("periodic_shared.elements", fromlist=["x"]), "periodic-elements", "1.6.2"),
     ],
 )
 def test_shared_module_identity(module, name, version):

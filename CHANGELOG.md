@@ -12,6 +12,15 @@ that plugin advances its pin to the new version.
 Bugs that produced wrong results without any visible error are marked
 **Wrong results**, with the versions they affected and what to redo.
 
+## 1.6.2 — 2026-12-29
+
+### Fixed
+
+- A cell drawn from its atoms has single bonds from the distances, or none, but
+  MoleditPy was not told so and offered to optimize it, and its analysis used
+  those bonds. Such a preview is now marked as MoleditPy marks an XYZ file read
+  without bond orders. A boxed molecule that keeps its own bonds is not marked.
+
 ## 1.6.1 — 2026-12-23
 
 ### Wrong results
